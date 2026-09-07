@@ -6,6 +6,7 @@ resources:
 
 components:
 - ../webhook-cert
+- ../kmm-labels
 
 # Adds namespace to all resources.
 namespace: openshift-kmm
@@ -19,9 +20,3 @@ transformers:
 
 configurations:
 - kustomizeconfig.yaml
-labels:
-- includeSelectors: true
-  pairs:
-    app.kubernetes.io/component: kmm
-    app.kubernetes.io/name: kmm
-    app.kubernetes.io/part-of: kmm
