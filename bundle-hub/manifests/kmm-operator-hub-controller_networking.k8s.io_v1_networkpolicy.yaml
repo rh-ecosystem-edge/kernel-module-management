@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: kmm-hub
+    app.kubernetes.io/name: kmm-hub
+    app.kubernetes.io/part-of: kmm
+  name: kmm-operator-hub-controller
+spec:
+  egress:
+  - {}
+  ingress:
+  - ports:
+    - port: 8443
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kmm-hub
+      app.kubernetes.io/name: kmm-hub
+      app.kubernetes.io/part-of: kmm
+      control-plane: controller
+  policyTypes:
+  - Egress
+  - Ingress
