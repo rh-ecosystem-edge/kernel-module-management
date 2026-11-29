@@ -33,17 +33,12 @@ func parseFunc(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	omit, err := cmd.Flags().GetStringArray("omit")
-	if err != nil {
-		return err
-	}
 	modulesRoot, err := cmd.Flags().GetString("modules-root")
 	if err != nil {
 		return err
 	}
 	success, parseErr := kmodParser.Parse(kmodparser.Request{
 		ModuleNames: moduleNames,
-		Omit:        omit,
 		ModulesRoot: modulesRoot,
 	})
 	if parseErr != nil {
@@ -65,6 +60,5 @@ func writeTerminationLog(path string, body any) error {
 
 func setCommandsFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArray("modules-names", nil, "module names to require in modules.dep")
-	cmd.Flags().StringArray("omit", nil, "module name to leave out of the result")
 	cmd.Flags().String("modules-root", "/modules", "directory that contains modules.dep")
 }

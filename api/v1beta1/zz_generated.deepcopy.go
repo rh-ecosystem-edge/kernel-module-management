@@ -444,11 +444,6 @@ func (in *InitramfsModuleSpec) DeepCopyInto(out *InitramfsModuleSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
-	if in.Omit != nil {
-		in, out := &in.Omit, &out.Omit
-		*out = make([]string, len(*in))
-		copy(*out, *in)
-	}
 	if in.Build != nil {
 		in, out := &in.Build, &out.Build
 		*out = new(Build)

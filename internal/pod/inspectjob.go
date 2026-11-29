@@ -72,9 +72,6 @@ func (m *inspectJobManager) ConfigureJob(job *batchv1.Job, irm *kmmv1beta1.Initr
 	for _, name := range irm.Spec.ModuleNames {
 		args = append(args, "--modules-names", name)
 	}
-	for _, name := range irm.Spec.Omit {
-		args = append(args, "--omit", name)
-	}
 	job.Spec = batchv1.JobSpec{
 		BackoffLimit: ptr.To(int32(3)),
 		Template: v1.PodTemplateSpec{

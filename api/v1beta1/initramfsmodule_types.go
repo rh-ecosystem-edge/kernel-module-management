@@ -35,12 +35,6 @@ type InitramfsModuleSpec struct {
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_-]+$`
 	ModuleNames []string `json:"moduleNames"`
 
-	// Omit is the list of in-tree kernel module names passed to dracut omit_drivers.
-	// +optional
-	// +listType=set
-	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_-]+$`
-	Omit []string `json:"omit,omitempty"`
-
 	// ContainerImage is the OOT kmod image without the kernel-version suffix:
 	// <repository>:<partialTag>. The image pulled or built for a node is
 	// <repository>:<partialTag>-<kernelVersion>.
@@ -68,10 +62,6 @@ type InitramfsModuleSpec struct {
 	// ImageRepoSecret is an optional pull secret for ContainerImage.
 	// +optional
 	ImageRepoSecret *v1.LocalObjectReference `json:"imageRepoSecret,omitempty"`
-
-	// Rollback, when true, reverts targeted nodes to the original in-tree initramfs.
-	// +optional
-	Rollback bool `json:"rollback,omitempty"`
 }
 
 type InitramfsNodeState string

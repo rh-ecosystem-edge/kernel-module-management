@@ -51,17 +51,14 @@ var _ = Describe("validateInitramfsModule", func() {
 	})
 
 	DescribeTable("rejects invalid module name lists",
-		func(moduleNames, omit []string) {
+		func(moduleNames []string) {
 			irm := validIRM()
 			irm.Spec.ModuleNames = moduleNames
-			irm.Spec.Omit = omit
 			Expect(validateInitramfsModule(irm)).To(HaveOccurred())
 		},
-		Entry("empty moduleNames", []string{}, nil),
-		Entry("invalid moduleNames entry", []string{"nic.ko"}, nil),
-		Entry("duplicate moduleNames entry", []string{"nic", "nic"}, nil),
-		Entry("invalid omit entry", []string{"nic"}, []string{"ahci.ko"}),
-		Entry("duplicate omit entry", []string{"nic"}, []string{"ahci", "ahci"}),
+		Entry("empty moduleNames", []string{}),
+		Entry("invalid moduleNames entry", []string{"nic.ko"}),
+		Entry("duplicate moduleNames entry", []string{"nic", "nic"}),
 	)
 
 	It("validates sign paths relative to the default dirName", func() {
@@ -120,7 +117,6 @@ var _ = Describe("InitramfsModuleValidator singleton validation", func() {
 		validator := &InitramfsModuleValidator{logger: GinkgoLogr}
 
 		updated := existing.DeepCopy()
-		updated.Spec.Omit = []string{"ahci"}
 		_, err := validator.ValidateUpdate(context.Background(), existing, updated)
 		Expect(err).NotTo(HaveOccurred())
 	})

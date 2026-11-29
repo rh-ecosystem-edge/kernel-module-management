@@ -88,20 +88,18 @@ var _ = Describe("Parse", func() {
 		Expect(got.InTreeModules).To(Equal([]string{"crc32"}))
 	})
 
-	It("leaves out names in moduleNames or omit and still collects their dependencies", func() {
+	It("leaves out names in moduleNames and still collects their dependencies", func() {
 		root := writeFiles(map[string]string{
 			"modules.dep":     "extra/mymod.ko: host/kernel/crypto/crc32.ko.xz\n",
 			"modules.softdep": "softdep mymod pre: crc32c\n",
 			"extra/mymod.ko":  "",
 		})
 		req := baseRequest(root)
-		req.Omit = []string{"crc32", "mymod"}
 
 		got := parseOK(req)
 
-		Expect(got.InTreeModules).To(Equal([]string{"crc32c"}))
+		Expect(got.InTreeModules).To(Equal([]string{"crc32", "crc32c"}))
 		Expect(got.InTreeModules).NotTo(ContainElement("mymod"))
-		Expect(got.InTreeModules).NotTo(ContainElement("crc32"))
 	})
 
 	It("collapses two host dependencies with the same basename and sorts the list", func() {

@@ -61,7 +61,6 @@ var (
 // Request is the input for a modules dependency walk.
 type Request struct {
 	ModuleNames []string
-	Omit        []string
 	ModulesRoot string
 }
 
@@ -106,7 +105,7 @@ func (*parser) Parse(req Request) (Success, error) {
 		return Success{}, err
 	}
 
-	return Success{InTreeModules: sortedNames(names, req.ModuleNames, req.Omit)}, nil
+	return Success{InTreeModules: sortedNames(names, req.ModuleNames)}, nil
 }
 
 func readDep(root string) (map[string]depLine, error) {
@@ -244,12 +243,9 @@ func addSoftDepNames(root string, outOfTree, names map[string]struct{}) error {
 	return nil
 }
 
-func sortedNames(names map[string]struct{}, moduleNames, omit []string) []string {
+func sortedNames(names map[string]struct{}, moduleNames []string) []string {
 	skip := map[string]struct{}{}
 	for _, name := range moduleNames {
-		skip[moduleName(name)] = struct{}{}
-	}
-	for _, name := range omit {
 		skip[moduleName(name)] = struct{}{}
 	}
 	list := make([]string, 0, len(names))

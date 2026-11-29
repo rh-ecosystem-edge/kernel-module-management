@@ -169,18 +169,6 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
-              omit:
-                description: Omit is the list of in-tree kernel module names passed
-                  to dracut omit_drivers.
-                items:
-                  pattern: ^[A-Za-z0-9_-]+$
-                  type: string
-                type: array
-                x-kubernetes-list-type: set
-              rollback:
-                description: Rollback, when true, reverts targeted nodes to the original
-                  in-tree initramfs.
-                type: boolean
               selector:
                 additionalProperties:
                   type: string
