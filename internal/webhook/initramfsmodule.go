@@ -100,10 +100,6 @@ func validateInitramfsModule(irm *kmmv1beta1.InitramfsModule) error {
 		return err
 	}
 
-	if err := validateInitramfsModuleNames("spec.omit", irm.Spec.Omit, false); err != nil {
-		return err
-	}
-
 	if err := validateInitramfsContainerImage(irm.Spec.ContainerImage); err != nil {
 		return err
 	}

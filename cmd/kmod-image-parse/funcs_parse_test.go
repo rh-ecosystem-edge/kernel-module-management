@@ -48,17 +48,14 @@ var _ = Describe("parseFunc", func() {
 		Expect(cmd.Flags().GetString("modules-root")).To(Equal("/modules"))
 	})
 
-	It("collects repeated modules-names and omit flags", func() {
+	It("collects repeated modules-names flags", func() {
 		cmd := newCommand()
 
 		Expect(cmd.ParseFlags([]string{
 			"--modules-names", "mymod",
 			"--modules-names", "other",
-			"--omit", "crc32",
-			"--omit", "crc32c",
 		})).To(Succeed())
 		Expect(cmd.Flags().GetStringArray("modules-names")).To(Equal([]string{"mymod", "other"}))
-		Expect(cmd.Flags().GetStringArray("omit")).To(Equal([]string{"crc32", "crc32c"}))
 	})
 
 	It("writes compact success JSON", func() {
@@ -66,7 +63,6 @@ var _ = Describe("parseFunc", func() {
 		terminationMessagePath = logPath
 		req := kmodparser.Request{
 			ModuleNames: []string{"mymod"},
-			Omit:        []string{"crc32"},
 			ModulesRoot: "/modules",
 		}
 		mp.EXPECT().Parse(req).Return(kmodparser.Success{InTreeModules: []string{"crc32", "crc32c"}}, nil)
@@ -74,7 +70,6 @@ var _ = Describe("parseFunc", func() {
 		cmd.SetArgs([]string{
 			"--modules-root", req.ModulesRoot,
 			"--modules-names", "mymod",
-			"--omit", "crc32",
 		})
 
 		Expect(cmd.Execute()).To(Succeed())
@@ -88,7 +83,6 @@ var _ = Describe("parseFunc", func() {
 		terminationMessagePath = logPath
 		req := kmodparser.Request{
 			ModuleNames: []string{},
-			Omit:        []string{},
 			ModulesRoot: "/modules",
 		}
 		mp.EXPECT().Parse(req).Return(kmodparser.Success{}, kmodparser.ErrMissingModulesDep)

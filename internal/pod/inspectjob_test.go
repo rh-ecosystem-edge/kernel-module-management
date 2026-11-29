@@ -77,19 +77,17 @@ var _ = Describe("InspectJobManager_ConfigureJob new Job", func() {
 		Expect(pod.ImagePullSecrets).To(BeEmpty())
 	})
 
-	It("uses a custom root, pull secret and repeatable parser flags", func() {
+	It("uses a custom root, pull secret and repeatable module flags", func() {
 		irm := inspectIRM()
 		irm.Spec.DirName = "/some modules; not shell code"
 		irm.Spec.ImageRepoSecret = &v1.LocalObjectReference{Name: "pull-secret"}
 		irm.Spec.ModuleNames = []string{"zmod", "amod"}
-		irm.Spec.Omit = []string{"zomit", "aomit"}
 		job, err := configureInspectJob(manager, irm, inspectInput())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(job.Spec.Template.Spec.InitContainers[0].Args[0]).To(Equal("/some modules; not shell code/lib/modules/6.1.0"))
 		Expect(job.Spec.Template.Spec.ImagePullSecrets).To(Equal([]v1.LocalObjectReference{{Name: "pull-secret"}}))
 		Expect(job.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{
 			"--modules-root", "/tmp/some modules; not shell code/lib/modules/6.1.0", "--modules-names", "zmod", "--modules-names", "amod",
-			"--omit", "zomit", "--omit", "aomit",
 		}))
 	})
 
@@ -122,7 +120,6 @@ var _ = Describe("InspectJobManager_ConfigureJob new Job", func() {
 	It("normalizes the kernel without changing the CR or argument order", func() {
 		irm := inspectIRM()
 		irm.Spec.ModuleNames = []string{"zmod", "amod"}
-		irm.Spec.Omit = []string{"zomit", "aomit"}
 		original := irm.DeepCopy()
 		input := inspectInput()
 		input.KernelVersion = "6.1.0+debug"
@@ -132,7 +129,6 @@ var _ = Describe("InspectJobManager_ConfigureJob new Job", func() {
 		Expect(first.Spec.Template.Spec.InitContainers[0].Args[0]).To(Equal("/opt/lib/modules/6.1.0-debug"))
 		Expect(first.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{
 			"--modules-root", "/tmp/opt/lib/modules/6.1.0-debug", "--modules-names", "zmod", "--modules-names", "amod",
-			"--omit", "zomit", "--omit", "aomit",
 		}))
 		input.KernelVersion = "6.1.0-debug"
 		second, err := configureInspectJob(manager, irm, input)
@@ -140,11 +136,10 @@ var _ = Describe("InspectJobManager_ConfigureJob new Job", func() {
 		Expect(first).To(Equal(second))
 	})
 
-	It("treats empty omit and explicit defaults as the same inputs", func() {
+	It("treats explicit defaults as the same inputs", func() {
 		irm := inspectIRM()
 		first, err := configureInspectJob(manager, irm, inspectInput())
 		Expect(err).NotTo(HaveOccurred())
-		irm.Spec.Omit = []string{}
 		irm.Spec.DirName = "/opt"
 		irm.Spec.Selector = map[string]string{"unrelated": "selector"}
 		second, err := configureInspectJob(manager, irm, inspectInput())
