@@ -2,12 +2,14 @@ package mcfg
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"path"
 	"slices"
+	"sort"
 	"strings"
 	"text/template"
 	"unicode/utf8"
@@ -17,13 +19,18 @@ import (
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	apioperatorv1 "github.com/openshift/api/operator/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
 	InitramfsPoolName            = "kmm-initramfs"
 	InitramfsMachineOSConfigName = "kmm-initramfs"
+	InitramfsPullSecretName      = "kmm-initramfs-pull"
+	MachineConfigOperatorNS      = "openshift-machine-config-operator"
 
 	InitramfsNodeRoleLabel             = "node-role.kubernetes.io/initramfs"
 	machineConfigRoleLabel             = "machineconfiguration.openshift.io/role"
@@ -57,6 +64,98 @@ var (
 	initramfsContainerfileTemplate = template.Must(template.New("initramfs-containerfile.gotmpl").
 					ParseFS(templateFS, "templates/initramfs-containerfile.gotmpl"))
 )
+
+// KmodPullSecret returns the credential used to pull the kmod image for an
+// InitramfsModule. Explicit image repository credentials take precedence over
+// the namespace's builder credential.
+func KmodPullSecret(ctx context.Context, clnt client.Client, irm *kmmv1beta1.InitramfsModule) (*corev1.Secret, error) {
+	if irm.Spec.ImageRepoSecret != nil && irm.Spec.ImageRepoSecret.Name != "" {
+		secret := &corev1.Secret{}
+		key := client.ObjectKey{Namespace: irm.Namespace, Name: irm.Spec.ImageRepoSecret.Name}
+		if err := clnt.Get(ctx, key, secret); err != nil {
+			return nil, fmt.Errorf("failed to get kmod pull secret %s/%s: %w", key.Namespace, key.Name, err)
+		}
+		return secret, nil
+	}
+
+	secretName, err := BuilderPullSecretName(ctx, clnt, irm.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	secret := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: irm.Namespace, Name: secretName}
+	if err := clnt.Get(ctx, key, secret); err != nil {
+		return nil, fmt.Errorf("failed to get builder pull secret %s/%s: %w", key.Namespace, key.Name, err)
+	}
+	return secret, nil
+}
+
+// BuilderPullSecretName returns the builder ServiceAccount's dockercfg Secret.
+func BuilderPullSecretName(ctx context.Context, clnt client.Client, namespace string) (string, error) {
+	sa := &corev1.ServiceAccount{}
+	key := client.ObjectKey{Namespace: namespace, Name: constants.OCPBuilderServiceAccountName}
+	if err := clnt.Get(ctx, key, sa); err != nil {
+		return "", fmt.Errorf("failed to get builder service account %s/%s: %w", key.Namespace, key.Name, err)
+	}
+
+	names := make([]string, 0, len(sa.ImagePullSecrets))
+	for _, ref := range sa.ImagePullSecrets {
+		if strings.HasPrefix(ref.Name, constants.BuilderDockercfgPrefix) {
+			names = append(names, ref.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "", fmt.Errorf("builder service account %s/%s has no %s image pull secret", key.Namespace, key.Name, constants.BuilderDockercfgPrefix)
+	}
+	sort.Strings(names)
+	return names[0], nil
+}
+
+// MergeDockerConfigSecrets merges override's registry credentials over base's.
+func MergeDockerConfigSecrets(base, override *corev1.Secret) ([]byte, error) {
+	baseAuths, err := dockerConfigAuths(base)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get base auth: %w", err)
+	}
+	overrideAuths, err := dockerConfigAuths(override)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get override auth: %w", err)
+	}
+	for registry, auth := range overrideAuths {
+		baseAuths[registry] = auth
+	}
+	return json.Marshal(struct {
+		Auths map[string]json.RawMessage `json:"auths"`
+	}{Auths: baseAuths})
+}
+
+func dockerConfigAuths(secret *corev1.Secret) (map[string]json.RawMessage, error) {
+	if raw := secret.Data[corev1.DockerConfigJsonKey]; len(raw) > 0 {
+		var config struct {
+			Auths map[string]json.RawMessage `json:"auths"`
+		}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			return nil, fmt.Errorf("secret %s/%s has invalid %s data: %w", secret.Namespace, secret.Name, corev1.DockerConfigJsonKey, err)
+		}
+		if config.Auths == nil {
+			return map[string]json.RawMessage{}, nil
+		}
+		return config.Auths, nil
+	}
+
+	if raw := secret.Data[corev1.DockerConfigKey]; len(raw) > 0 {
+		var auths map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return nil, fmt.Errorf("secret %s/%s has invalid %s data: %w", secret.Namespace, secret.Name, corev1.DockerConfigKey, err)
+		}
+		if auths == nil {
+			return map[string]json.RawMessage{}, nil
+		}
+		return auths, nil
+	}
+
+	return nil, fmt.Errorf("secret %s/%s has no %s or %s data", secret.Namespace, secret.Name, corev1.DockerConfigJsonKey, corev1.DockerConfigKey)
+}
 
 //go:generate mockgen -source=mcfg.go -package=mcfg -destination=mock_mcfg.go
 

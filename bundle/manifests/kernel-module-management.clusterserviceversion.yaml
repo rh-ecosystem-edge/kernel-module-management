@@ -610,6 +610,16 @@ spec:
       - rules:
         - apiGroups:
           - ""
+          resourceNames:
+          - kmm-initramfs-pull
+          resources:
+          - secrets
+          verbs:
+          - create
+          - get
+          - patch
+        - apiGroups:
+          - ""
           resources:
           - configmaps
           verbs:

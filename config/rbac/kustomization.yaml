@@ -12,4 +12,6 @@ resources:
   - module_loader_service_account.yaml
   - module_loader_cluster_role.yaml
   - module_loader_role_binding.yaml
+  - initramfs_pull_secret_role.yaml
+  - initramfs_pull_secret_role_binding.yaml
   - role.yaml

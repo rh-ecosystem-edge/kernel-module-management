@@ -83,17 +83,33 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineConfigPo
 }
 
 // handleMachineOSConfig mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) handleMachineOSConfig(ctx context.Context, irm *v1beta1.InitramfsModule) error {
+func (m *MockinitramfsModuleReconcilerHelper) handleMachineOSConfig(ctx context.Context, irm *v1beta1.InitramfsModule, pullSecretName, pushSecretName string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "handleMachineOSConfig", ctx, irm)
+	ret := m.ctrl.Call(m, "handleMachineOSConfig", ctx, irm, pullSecretName, pushSecretName)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // handleMachineOSConfig indicates an expected call of handleMachineOSConfig.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineOSConfig(ctx, irm any) *gomock.Call {
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMachineOSConfig", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMachineOSConfig), ctx, irm)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMachineOSConfig", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMachineOSConfig), ctx, irm, pullSecretName, pushSecretName)
+}
+
+// handleMachineOSConfigSecrets mocks base method.
+func (m *MockinitramfsModuleReconcilerHelper) handleMachineOSConfigSecrets(ctx context.Context, irm *v1beta1.InitramfsModule) (string, string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "handleMachineOSConfigSecrets", ctx, irm)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// handleMachineOSConfigSecrets indicates an expected call of handleMachineOSConfigSecrets.
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineOSConfigSecrets(ctx, irm any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMachineOSConfigSecrets", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMachineOSConfigSecrets), ctx, irm)
 }
 
 // handleNodeLabels mocks base method.
