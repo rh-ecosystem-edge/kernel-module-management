@@ -16,10 +16,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sort"
+	"strings"
 
 	hubv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api-hub/v1beta1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/nmc"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/utils"
 )
@@ -329,6 +332,119 @@ func (f *Filter) FindInitramfsModulesForNode(ctx context.Context, obj client.Obj
 	return []reconcile.Request{{
 		NamespacedName: types.NamespacedName{Name: irm.Name, Namespace: irm.Namespace},
 	}}
+}
+
+// FindInitramfsModulesForSecret enqueues InitramfsModules whose pull credentials
+// are affected by a Secret change. The cluster pull secret is shared by every
+// InitramfsModule; kmod credentials are either explicitly referenced by the CR
+// or referenced by the namespace's builder ServiceAccount.
+func (f *Filter) FindInitramfsModulesForSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	secret, ok := obj.(*v1.Secret)
+	if !ok {
+		return nil
+	}
+
+	logger := ctrl.LoggerFrom(ctx).WithValues("secret", secret.Namespace+"/"+secret.Name)
+	var irms kmmv1beta1.InitramfsModuleList
+	if err := f.client.List(ctx, &irms); err != nil {
+		logger.Error(err, "could not list InitramfsModules")
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(irms.Items))
+	for i := range irms.Items {
+		irm := &irms.Items[i]
+		if secret.Namespace == constants.ClusterPullSecretNamespace && secret.Name == constants.ClusterPullSecretName {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: irm.Name, Namespace: irm.Namespace}})
+			continue
+		}
+
+		if irm.Spec.ImageRepoSecret != nil && irm.Spec.ImageRepoSecret.Name != "" {
+			if irm.Namespace == secret.Namespace && irm.Spec.ImageRepoSecret.Name == secret.Name {
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: irm.Name, Namespace: irm.Namespace}})
+			}
+			continue
+		}
+
+		serviceAccount := &v1.ServiceAccount{}
+		serviceAccountKey := client.ObjectKey{Namespace: irm.Namespace, Name: constants.OCPBuilderServiceAccountName}
+		if err := f.client.Get(ctx, serviceAccountKey, serviceAccount); err != nil {
+			logger.Error(err, "could not get InitramfsModule builder ServiceAccount", "namespace", irm.Namespace)
+			continue
+		}
+		for _, ref := range serviceAccount.ImagePullSecrets {
+			if ref.Name == secret.Name && strings.HasPrefix(ref.Name, constants.BuilderDockercfgPrefix) {
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: irm.Name, Namespace: irm.Namespace}})
+				break
+			}
+		}
+	}
+
+	sort.Slice(requests, func(i, j int) bool {
+		if requests[i].Namespace == requests[j].Namespace {
+			return requests[i].Name < requests[j].Name
+		}
+		return requests[i].Namespace < requests[j].Namespace
+	})
+	return requests
+}
+
+// InitramfsModuleReconcilerServiceAccountPredicate admits ServiceAccount
+// changes that can alter the builder image-pull credentials.
+func InitramfsModuleReconcilerServiceAccountPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldSA, ok := e.ObjectOld.(*v1.ServiceAccount)
+			if !ok {
+				return false
+			}
+			newSA, ok := e.ObjectNew.(*v1.ServiceAccount)
+			if !ok {
+				return false
+			}
+			return !reflect.DeepEqual(oldSA.ImagePullSecrets, newSA.ImagePullSecrets)
+		},
+	}
+}
+
+// FindInitramfsModulesForServiceAccount enqueues modules affected by a
+// builder ServiceAccount change. The MCO builder credentials are shared by
+// every module, while a namespace builder only affects modules that use the
+// namespace's internal-registry credentials.
+func (f *Filter) FindInitramfsModulesForServiceAccount(ctx context.Context, obj client.Object) []reconcile.Request {
+	serviceAccount, ok := obj.(*v1.ServiceAccount)
+	if !ok || serviceAccount.Name != constants.OCPBuilderServiceAccountName {
+		return nil
+	}
+
+	var irms kmmv1beta1.InitramfsModuleList
+	if err := f.client.List(ctx, &irms); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "could not list InitramfsModules")
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(irms.Items))
+	for i := range irms.Items {
+		irm := &irms.Items[i]
+		if serviceAccount.Namespace != mcfg.MachineConfigOperatorNS && irm.Namespace != serviceAccount.Namespace {
+			continue
+		}
+		if serviceAccount.Namespace != mcfg.MachineConfigOperatorNS && irm.Spec.ImageRepoSecret != nil && irm.Spec.ImageRepoSecret.Name != "" {
+			continue
+		}
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: irm.Name, Namespace: irm.Namespace}})
+	}
+
+	sort.Slice(requests, func(i, j int) bool {
+		if requests[i].Namespace == requests[j].Namespace {
+			return requests[i].Name < requests[j].Name
+		}
+		return requests[i].Namespace < requests[j].Namespace
+	})
+	return requests
 }
 
 func (f *Filter) FindModulesForNode(ctx context.Context, node client.Object) []reconcile.Request {

@@ -28,6 +28,7 @@ import (
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	mockClient "github.com/rh-ecosystem-edge/kernel-module-management/internal/client"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/nmc"
 )
 
@@ -561,6 +562,145 @@ var _ = Describe("FindInitramfsModulesForNode", func() {
 		Expect(f.FindInitramfsModulesForNode(ctx, node)).To(Equal([]reconcile.Request{{
 			NamespacedName: types.NamespacedName{Name: "nic", Namespace: "ns"},
 		}}))
+	})
+})
+
+var _ = Describe("FindInitramfsModulesForSecret", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		mockCtrl = gomock.NewController(GinkgoT())
+		clnt = mockClient.NewMockClient(mockCtrl)
+		f = New(clnt, nil)
+		ctx = context.Background()
+	})
+
+	listInitramfsModules := func(items ...kmmv1beta1.InitramfsModule) {
+		clnt.EXPECT().List(ctx, gomock.Any()).DoAndReturn(
+			func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+				list.(*kmmv1beta1.InitramfsModuleList).Items = items
+				return nil
+			},
+		)
+	}
+
+	It("enqueues every InitramfsModule when the cluster pull secret changes", func() {
+		listInitramfsModules(
+			kmmv1beta1.InitramfsModule{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "z"}},
+			kmmv1beta1.InitramfsModule{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "a"}},
+		)
+
+		requests := f.FindInitramfsModulesForSecret(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: constants.ClusterPullSecretNamespace,
+			Name:      constants.ClusterPullSecretName,
+		}})
+
+		Expect(requests).To(Equal([]reconcile.Request{
+			{NamespacedName: types.NamespacedName{Name: "a", Namespace: "a"}},
+			{NamespacedName: types.NamespacedName{Name: "b", Namespace: "z"}},
+		}))
+	})
+
+	It("enqueues only the module that explicitly references the changed secret", func() {
+		matching := kmmv1beta1.InitramfsModule{
+			ObjectMeta: metav1.ObjectMeta{Name: "matching", Namespace: "modules"},
+			Spec:       kmmv1beta1.InitramfsModuleSpec{ImageRepoSecret: &v1.LocalObjectReference{Name: "pull"}},
+		}
+		other := kmmv1beta1.InitramfsModule{
+			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "modules"},
+			Spec:       kmmv1beta1.InitramfsModuleSpec{ImageRepoSecret: &v1.LocalObjectReference{Name: "other-pull"}},
+		}
+		listInitramfsModules(matching, other)
+
+		requests := f.FindInitramfsModulesForSecret(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "modules",
+			Name:      "pull",
+		}})
+
+		Expect(requests).To(Equal([]reconcile.Request{{NamespacedName: types.NamespacedName{Name: "matching", Namespace: "modules"}}}))
+	})
+
+	It("enqueues a module when its namespace builder ServiceAccount references the changed secret", func() {
+		irm := kmmv1beta1.InitramfsModule{ObjectMeta: metav1.ObjectMeta{Name: "internal", Namespace: "modules"}}
+		listInitramfsModules(irm)
+		clnt.EXPECT().Get(ctx, client.ObjectKey{Namespace: "modules", Name: constants.OCPBuilderServiceAccountName}, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				obj.(*v1.ServiceAccount).ImagePullSecrets = []v1.LocalObjectReference{{Name: constants.BuilderDockercfgPrefix + "abc"}}
+				return nil
+			},
+		)
+
+		requests := f.FindInitramfsModulesForSecret(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "modules",
+			Name:      constants.BuilderDockercfgPrefix + "abc",
+		}})
+
+		Expect(requests).To(Equal([]reconcile.Request{{NamespacedName: types.NamespacedName{Name: "internal", Namespace: "modules"}}}))
+	})
+})
+
+var _ = Describe("InitramfsModuleReconcilerServiceAccount", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		mockCtrl = gomock.NewController(GinkgoT())
+		clnt = mockClient.NewMockClient(mockCtrl)
+		f = New(clnt, nil)
+		ctx = context.Background()
+	})
+
+	It("accepts only ImagePullSecrets changes", func() {
+		p := InitramfsModuleReconcilerServiceAccountPredicate()
+		oldSA := &v1.ServiceAccount{ImagePullSecrets: []v1.LocalObjectReference{{Name: "builder-dockercfg-old"}}}
+		newSA := oldSA.DeepCopy()
+		newSA.Annotations = map[string]string{"changed": "true"}
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldSA, ObjectNew: newSA})).To(BeFalse())
+		newSA.ImagePullSecrets = []v1.LocalObjectReference{{Name: "builder-dockercfg-new"}}
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldSA, ObjectNew: newSA})).To(BeTrue())
+		Expect(p.Create(event.CreateEvent{Object: newSA})).To(BeTrue())
+		Expect(p.Delete(event.DeleteEvent{Object: newSA})).To(BeTrue())
+		Expect(p.Generic(event.GenericEvent{Object: newSA})).To(BeFalse())
+	})
+
+	It("enqueues all modules for the MCO builder ServiceAccount", func() {
+		clnt.EXPECT().List(ctx, gomock.Any()).DoAndReturn(
+			func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+				list.(*kmmv1beta1.InitramfsModuleList).Items = []kmmv1beta1.InitramfsModule{
+					{ObjectMeta: metav1.ObjectMeta{Name: "external", Namespace: "modules"}, Spec: kmmv1beta1.InitramfsModuleSpec{ImageRepoSecret: &v1.LocalObjectReference{Name: "pull"}}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "internal", Namespace: "other"}},
+				}
+				return nil
+			},
+		)
+
+		requests := f.FindInitramfsModulesForServiceAccount(ctx, &v1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+			Namespace: mcfg.MachineConfigOperatorNS,
+			Name:      constants.OCPBuilderServiceAccountName,
+		}})
+
+		Expect(requests).To(HaveLen(2))
+		Expect(requests[0].NamespacedName).To(Equal(types.NamespacedName{Name: "external", Namespace: "modules"}))
+		Expect(requests[1].NamespacedName).To(Equal(types.NamespacedName{Name: "internal", Namespace: "other"}))
+	})
+
+	It("enqueues only internal-registry modules for a namespace builder ServiceAccount", func() {
+		clnt.EXPECT().List(ctx, gomock.Any()).DoAndReturn(
+			func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+				list.(*kmmv1beta1.InitramfsModuleList).Items = []kmmv1beta1.InitramfsModule{
+					{ObjectMeta: metav1.ObjectMeta{Name: "external", Namespace: "modules"}, Spec: kmmv1beta1.InitramfsModuleSpec{ImageRepoSecret: &v1.LocalObjectReference{Name: "pull"}}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "internal", Namespace: "modules"}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "other"}},
+				}
+				return nil
+			},
+		)
+
+		requests := f.FindInitramfsModulesForServiceAccount(ctx, &v1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "modules",
+			Name:      constants.OCPBuilderServiceAccountName,
+		}})
+
+		Expect(requests).To(Equal([]reconcile.Request{{NamespacedName: types.NamespacedName{Name: "internal", Namespace: "modules"}}}))
 	})
 })
 
