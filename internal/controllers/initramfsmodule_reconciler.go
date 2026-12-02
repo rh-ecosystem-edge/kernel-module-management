@@ -58,6 +58,8 @@ const targetKernelRetry = 20 * time.Second
 // +kubebuilder:rbac:groups=machineconfiguration.openshift.io,resources=machineosconfigs,verbs=create;get;list;patch;watch
 // +kubebuilder:rbac:groups=machineconfiguration.openshift.io,resources=machineconfigpools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;patch;watch
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get
+// +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get
 
 type initramfsModuleReconciler struct {
 	helper initramfsModuleReconcilerHelper
@@ -134,7 +136,11 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 	if err = r.helper.handleMachineConfigPool(ctx, irm); err != nil {
 		return res, err
 	}
-	if err = r.helper.handleMachineOSConfig(ctx, irm); err != nil {
+	pullSecretName, pushSecretName, err := r.helper.handleMachineOSConfigSecrets(ctx, irm)
+	if err != nil {
+		return res, err
+	}
+	if err = r.helper.handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -150,7 +156,8 @@ type initramfsModuleReconcilerHelper interface {
 	isKmodImageReady(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) (bool, error)
 	finalize(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
 	handleMachineConfigPool(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
-	handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
+	handleMachineOSConfigSecrets(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (string, string, error)
+	handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule, pullSecretName, pushSecretName string) error
 }
 
 type initramfsModuleReconcilerHelperImpl struct {
@@ -308,10 +315,51 @@ func (h *initramfsModuleReconcilerHelperImpl) handleMachineConfigPool(ctx contex
 	return err
 }
 
-func (h *initramfsModuleReconcilerHelperImpl) handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error {
+func (h *initramfsModuleReconcilerHelperImpl) handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule, pullSecretName, pushSecretName string) error {
 	mosc := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{Name: mcfg.InitramfsMachineOSConfigName}}
 	_, err := controllerutil.CreateOrPatch(ctx, h.client, mosc, func() error {
-		return h.mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm)
+		if err := h.mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm); err != nil {
+			return err
+		}
+		mosc.Spec.BaseImagePullSecret = &mcfgv1.ImageSecretObjectReference{Name: pullSecretName}
+		mosc.Spec.RenderedImagePushSecret = mcfgv1.ImageSecretObjectReference{Name: pushSecretName}
+		return nil
 	})
 	return err
+}
+
+func (h *initramfsModuleReconcilerHelperImpl) handleMachineOSConfigSecrets(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (string, string, error) {
+	clusterPullSecret := &v1.Secret{}
+	if err := h.client.Get(ctx, client.ObjectKey{Namespace: constants.ClusterPullSecretNamespace, Name: constants.ClusterPullSecretName}, clusterPullSecret); err != nil {
+		return "", "", fmt.Errorf("failed to get cluster pull secret %s/%s: %w", constants.ClusterPullSecretNamespace, constants.ClusterPullSecretName, err)
+	}
+
+	kmodPullSecret, err := mcfg.KmodPullSecret(ctx, h.client, irm)
+	if err != nil {
+		return "", "", err
+	}
+
+	pushSecretName, err := mcfg.BuilderPullSecretName(ctx, h.client, mcfg.MachineConfigOperatorNS)
+	if err != nil {
+		return "", "", err
+	}
+
+	merged, err := mcfg.MergeDockerConfigSecrets(clusterPullSecret, kmodPullSecret)
+	if err != nil {
+		return "", "", err
+	}
+
+	mergedSecret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name:      mcfg.InitramfsPullSecretName,
+		Namespace: mcfg.MachineConfigOperatorNS,
+	}}
+	if _, err := controllerutil.CreateOrPatch(ctx, h.client, mergedSecret, func() error {
+		mergedSecret.Type = v1.SecretTypeDockerConfigJson
+		mergedSecret.Data = map[string][]byte{v1.DockerConfigJsonKey: merged}
+		return nil
+	}); err != nil {
+		return "", "", fmt.Errorf("failed to create or update pull secret %s/%s: %w", mergedSecret.Namespace, mergedSecret.Name, err)
+	}
+
+	return mcfg.InitramfsPullSecretName, pushSecretName, nil
 }

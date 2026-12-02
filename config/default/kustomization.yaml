@@ -12,6 +12,9 @@ namespace: openshift-kmm
 
 namePrefix: kmm-operator-
 
+transformers:
+- initramfs_pull_secret_namespace_transformer.yaml
+
 # Labels to add to all resources and selectors.
 
 configurations:

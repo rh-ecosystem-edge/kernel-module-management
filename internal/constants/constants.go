@@ -4,6 +4,9 @@ const (
 	OCPBuilderServiceAccountName = "builder"
 	DTKImageStreamNamespace      = "openshift"
 	DTKImageStreamName           = "driver-toolkit"
+	ClusterPullSecretNamespace   = "openshift-config"
+	ClusterPullSecretName        = "pull-secret"
+	BuilderDockercfgPrefix       = "builder-dockercfg-"
 
 	ModuleNameLabel        = "kmm.node.kubernetes.io/module.name"
 	ModuleNamespaceLabel   = "kmm.node.kubernetes.io/module.namespace"
