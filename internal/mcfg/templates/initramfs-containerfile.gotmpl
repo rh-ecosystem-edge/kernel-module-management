@@ -1,0 +1,35 @@
+FROM {{.Image}} AS kmod
+FROM configs AS final
+COPY --from=kmod {{.ModuleCopyArgs}}
+{{if .FirmwareCopyArgs}}COPY --from=kmod {{.FirmwareCopyArgs}}
+{{end -}}
+RUN set -eu; \
+  export LC_ALL=C; \
+  kv='{{.KernelVersion}}'; \
+  set -- /lib/modules/*/; \
+  test "$#" -eq 1; test -d "$1"; test ! -L "${1%/}"; \
+  test "$(basename "${1%/}")" = "$kv"; \
+  set -- /tmp/kmm/modules/*/; \
+  test "$#" -eq 1; test -d "$1"; test ! -L "${1%/}"; \
+  src=${1%/}; \
+  find "$src" -type f \( -name '*.ko' -o -name '*.ko.xz' -o -name '*.ko.gz' -o -name '*.ko.zst' \) -print > /tmp/kmm/files; \
+  while IFS= read -r f; do \
+    rel=${f#"$src"/}; \
+    mkdir -p "/lib/modules/$kv/$(dirname "$rel")"; \
+    cp -f "$f" "/lib/modules/$kv/$rel"; \
+  done < /tmp/kmm/files; \
+{{if .FirmwareCopyArgs}}  mkdir -p "/lib/firmware/updates/$kv"; \
+  cp -a /tmp/kmm/firmware/. "/lib/firmware/updates/$kv/"; \
+{{end}}  depmod -a "$kv"; \
+  printf '%s\n'{{range .ModuleNames}} '{{.}}'{{end}} > /tmp/kmm/names; \
+  if [ -f "/lib/modules/$kv/modules.softdep" ]; then \
+    awk 'NR==FNR {a[$1]=1; next} $1=="softdep" {gsub(/-/,"_",$2); if(a[$2]) for(i=3;i<=NF;i++) if($i!="pre:" && $i!="post:") {gsub(/-/,"_",$i); print $i}}' \
+      /tmp/kmm/names "/lib/modules/$kv/modules.softdep" > /tmp/kmm/soft; \
+    cat /tmp/kmm/soft >> /tmp/kmm/names; \
+  fi; \
+  sort -u /tmp/kmm/names > /tmp/kmm/add; \
+  drivers=$(tr '\n' ' ' < /tmp/kmm/add); \
+  mkdir -p /usr/lib/dracut/dracut.conf.d; \
+  printf 'add_drivers+=" %s"\n' "$drivers" > /usr/lib/dracut/dracut.conf.d/99-kmm-initramfs.conf; \
+  dracut --force --no-hostonly --kver "$kv"; \
+  ostree container commit
