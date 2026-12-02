@@ -6,7 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"path"
+	"slices"
+	"strings"
 	"text/template"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -49,6 +53,9 @@ var (
 	ignitionTemplate = template.Must(
 		template.ParseFS(templateFS, "templates/ignition.gotmpl"),
 	)
+
+	initramfsContainerfileTemplate = template.Must(template.New("initramfs-containerfile.gotmpl").
+					ParseFS(templateFS, "templates/initramfs-containerfile.gotmpl"))
 )
 
 //go:generate mockgen -source=mcfg.go -package=mcfg -destination=mock_mcfg.go
@@ -227,9 +234,80 @@ func initramfsPoolNodeSelector(irm *kmmv1beta1.InitramfsModule) map[string]strin
 }
 
 func (m *mcfgImpl) UpdateInitramfsMachineOSConfig(mosc *mcfgv1.MachineOSConfig, irm *kmmv1beta1.InitramfsModule) error {
+	// The reconciler will supply the kernel-specific image when it resolves the target kernel.
+	return updateInitramfsMachineOSConfig(mosc, irm, "")
+}
+
+func updateInitramfsMachineOSConfig(mosc *mcfgv1.MachineOSConfig, irm *kmmv1beta1.InitramfsModule, kernelModuleImage string) error {
 	setInitramfsStamp(mosc, irm)
-	// Build-spec population is deferred until layered-image construction is implemented.
+	if kernelModuleImage == "" {
+		return nil
+	}
+	content, err := generateInitramfsContainerfile(irm, kernelModuleImage)
+	if err != nil {
+		return err
+	}
+	mosc.Spec.Containerfile = []mcfgv1.MachineOSContainerfile{{
+		ContainerfileArch: mcfgv1.NoArch,
+		Content:           content,
+	}}
 	return nil
+}
+
+type initramfsContainerfileData struct {
+	Image            string
+	KernelVersion    string
+	ModuleCopyArgs   string
+	FirmwareCopyArgs string
+	ModuleNames      []string
+}
+
+// generateInitramfsContainerfile renders build instructions from an admitted InitramfsModule.
+// The kmod image must extend irm.Spec.ContainerImage with "-<kernelVersion>".
+func generateInitramfsContainerfile(irm *kmmv1beta1.InitramfsModule, kernelModuleImage string) (string, error) {
+	kernelVersion := strings.TrimPrefix(kernelModuleImage, irm.Spec.ContainerImage+"-")
+
+	dirName := irm.Spec.DirName
+	if dirName == "" {
+		dirName = "/opt"
+	}
+	moduleCopyArgs, err := containerfileCopyArgs(path.Join(dirName, "lib/modules")+"/", "/tmp/kmm/modules/")
+	if err != nil {
+		return "", fmt.Errorf("could not encode module COPY arguments: %w", err)
+	}
+
+	names := make([]string, len(irm.Spec.ModuleNames))
+	for i, name := range irm.Spec.ModuleNames {
+		names[i] = strings.ReplaceAll(name, "-", "_")
+	}
+	slices.Sort(names)
+
+	data := initramfsContainerfileData{
+		Image:          kernelModuleImage,
+		KernelVersion:  kernelVersion,
+		ModuleCopyArgs: moduleCopyArgs,
+		ModuleNames:    slices.Compact(names),
+	}
+	if firmwarePath := irm.Spec.FirmwarePath; firmwarePath != "" {
+		source := strings.TrimSuffix(path.Clean(firmwarePath), "/") + "/"
+		data.FirmwareCopyArgs, err = containerfileCopyArgs(source, "/tmp/kmm/firmware/")
+		if err != nil {
+			return "", fmt.Errorf("could not encode firmware COPY arguments: %w", err)
+		}
+	}
+	var content bytes.Buffer
+	if err := initramfsContainerfileTemplate.Execute(&content, data); err != nil {
+		return "", fmt.Errorf("could not render the initramfs Containerfile: %w", err)
+	}
+	if utf8.RuneCount(content.Bytes()) > 4096 {
+		return "", fmt.Errorf("initramfs Containerfile exceeds the 4096 character limit")
+	}
+	return content.String(), nil
+}
+
+func containerfileCopyArgs(source, destination string) (string, error) {
+	args, err := json.Marshal([]string{source, destination})
+	return string(args), err
 }
 
 func setInitramfsStamp(obj metav1.Object, irm *kmmv1beta1.InitramfsModule) {
