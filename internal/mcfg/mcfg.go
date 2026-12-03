@@ -24,6 +24,8 @@ import (
 const (
 	InitramfsPoolName            = "kmm-initramfs"
 	InitramfsMachineOSConfigName = "kmm-initramfs"
+	InitramfsPullSecretName      = "kmm-initramfs-pull"
+	MachineConfigOperatorNS      = "openshift-machine-config-operator"
 
 	InitramfsNodeRoleLabel             = "node-role.kubernetes.io/initramfs"
 	machineConfigRoleLabel             = "machineconfiguration.openshift.io/role"

@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -25,6 +26,7 @@ import (
 
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/filter"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mic"
@@ -52,6 +54,8 @@ const workerNodeLabelKey = "node-role.kubernetes.io/worker"
 // +kubebuilder:rbac:groups=machineconfiguration.openshift.io,resources=machineosconfigs,verbs=create;get;list;patch;watch
 // +kubebuilder:rbac:groups=machineconfiguration.openshift.io,resources=machineconfigpools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;patch;watch
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get
 
 type initramfsModuleReconciler struct {
 	helper initramfsModuleReconcilerHelper
@@ -80,6 +84,15 @@ func (r *initramfsModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&v1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForNode),
 			builder.WithPredicates(filter.InitramfsModuleReconcilerNodePredicate()),
+		).
+		Watches(
+			&v1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForSecret),
+		).
+		Watches(
+			&v1.ServiceAccount{},
+			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForServiceAccount),
+			builder.WithPredicates(filter.InitramfsModuleReconcilerServiceAccountPredicate()),
 		).
 		Named(InitramfsModuleReconcilerName).
 		Complete(reconcile.AsReconciler[*kmmv1beta1.InitramfsModule](mgr.GetClient(), r))
@@ -246,9 +259,142 @@ func (h *initramfsModuleReconcilerHelperImpl) handleMachineConfigPool(ctx contex
 }
 
 func (h *initramfsModuleReconcilerHelperImpl) handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error {
+	pullSecretName, pushSecretName, err := h.ensureMachineOSConfigSecrets(ctx, irm)
+	if err != nil {
+		return err
+	}
+
 	mosc := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{Name: mcfg.InitramfsMachineOSConfigName}}
-	_, err := controllerutil.CreateOrPatch(ctx, h.client, mosc, func() error {
-		return h.mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm)
+	_, err = controllerutil.CreateOrPatch(ctx, h.client, mosc, func() error {
+		if err := h.mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm); err != nil {
+			return err
+		}
+		mosc.Spec.BaseImagePullSecret = &mcfgv1.ImageSecretObjectReference{Name: pullSecretName}
+		mosc.Spec.RenderedImagePushSecret = mcfgv1.ImageSecretObjectReference{Name: pushSecretName}
+		return nil
 	})
 	return err
+}
+
+func (h *initramfsModuleReconcilerHelperImpl) ensureMachineOSConfigSecrets(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (string, string, error) {
+	clusterPullSecret := &v1.Secret{}
+	if err := h.client.Get(ctx, client.ObjectKey{Namespace: constants.ClusterPullSecretNamespace, Name: constants.ClusterPullSecretName}, clusterPullSecret); err != nil {
+		return "", "", fmt.Errorf("failed to get cluster pull secret %s/%s: %w", constants.ClusterPullSecretNamespace, constants.ClusterPullSecretName, err)
+	}
+
+	kmodPullSecret, err := h.kmodPullSecret(ctx, irm)
+	if err != nil {
+		return "", "", err
+	}
+
+	pushSecretName, err := h.builderPullSecretName(ctx, mcfg.MachineConfigOperatorNS)
+	if err != nil {
+		return "", "", err
+	}
+
+	merged, err := mergeDockerConfigSecrets(clusterPullSecret, kmodPullSecret)
+	if err != nil {
+		return "", "", err
+	}
+
+	mergedSecret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name:      mcfg.InitramfsPullSecretName,
+		Namespace: mcfg.MachineConfigOperatorNS,
+	}}
+	if _, err := controllerutil.CreateOrPatch(ctx, h.client, mergedSecret, func() error {
+		mergedSecret.Type = v1.SecretTypeDockerConfigJson
+		mergedSecret.Data = map[string][]byte{v1.DockerConfigJsonKey: merged}
+		return nil
+	}); err != nil {
+		return "", "", fmt.Errorf("failed to create or update pull secret %s/%s: %w", mergedSecret.Namespace, mergedSecret.Name, err)
+	}
+
+	return mcfg.InitramfsPullSecretName, pushSecretName, nil
+}
+
+func (h *initramfsModuleReconcilerHelperImpl) kmodPullSecret(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (*v1.Secret, error) {
+	if irm.Spec.ImageRepoSecret != nil && irm.Spec.ImageRepoSecret.Name != "" {
+		secret := &v1.Secret{}
+		key := client.ObjectKey{Namespace: irm.Namespace, Name: irm.Spec.ImageRepoSecret.Name}
+		if err := h.client.Get(ctx, key, secret); err != nil {
+			return nil, fmt.Errorf("failed to get kmod pull secret %s/%s: %w", key.Namespace, key.Name, err)
+		}
+		return secret, nil
+	}
+
+	secretName, err := h.builderPullSecretName(ctx, irm.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	secret := &v1.Secret{}
+	key := client.ObjectKey{Namespace: irm.Namespace, Name: secretName}
+	if err := h.client.Get(ctx, key, secret); err != nil {
+		return nil, fmt.Errorf("failed to get builder pull secret %s/%s: %w", key.Namespace, key.Name, err)
+	}
+	return secret, nil
+}
+
+func (h *initramfsModuleReconcilerHelperImpl) builderPullSecretName(ctx context.Context, namespace string) (string, error) {
+	sa := &v1.ServiceAccount{}
+	key := client.ObjectKey{Namespace: namespace, Name: constants.OCPBuilderServiceAccountName}
+	if err := h.client.Get(ctx, key, sa); err != nil {
+		return "", fmt.Errorf("failed to get builder service account %s/%s: %w", key.Namespace, key.Name, err)
+	}
+
+	names := make([]string, 0, len(sa.ImagePullSecrets))
+	for _, ref := range sa.ImagePullSecrets {
+		if strings.HasPrefix(ref.Name, constants.BuilderDockercfgPrefix) {
+			names = append(names, ref.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "", fmt.Errorf("builder service account %s/%s has no %s image pull secret", key.Namespace, key.Name, constants.BuilderDockercfgPrefix)
+	}
+	sort.Strings(names)
+	return names[0], nil
+}
+
+func mergeDockerConfigSecrets(base, override *v1.Secret) ([]byte, error) {
+	baseAuths, err := dockerConfigAuths(base)
+	if err != nil {
+		return nil, err
+	}
+	overrideAuths, err := dockerConfigAuths(override)
+	if err != nil {
+		return nil, err
+	}
+	for registry, auth := range overrideAuths {
+		baseAuths[registry] = auth
+	}
+	return json.Marshal(struct {
+		Auths map[string]json.RawMessage `json:"auths"`
+	}{Auths: baseAuths})
+}
+
+func dockerConfigAuths(secret *v1.Secret) (map[string]json.RawMessage, error) {
+	if raw := secret.Data[v1.DockerConfigJsonKey]; len(raw) > 0 {
+		var config struct {
+			Auths map[string]json.RawMessage `json:"auths"`
+		}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			return nil, fmt.Errorf("secret %s/%s has invalid %s data: %w", secret.Namespace, secret.Name, v1.DockerConfigJsonKey, err)
+		}
+		if config.Auths == nil {
+			return map[string]json.RawMessage{}, nil
+		}
+		return config.Auths, nil
+	}
+
+	if raw := secret.Data[v1.DockerConfigKey]; len(raw) > 0 {
+		var auths map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return nil, fmt.Errorf("secret %s/%s has invalid %s data: %w", secret.Namespace, secret.Name, v1.DockerConfigKey, err)
+		}
+		if auths == nil {
+			return map[string]json.RawMessage{}, nil
+		}
+		return auths, nil
+	}
+
+	return nil, fmt.Errorf("secret %s/%s has no %s or %s data", secret.Namespace, secret.Name, v1.DockerConfigJsonKey, v1.DockerConfigKey)
 }
