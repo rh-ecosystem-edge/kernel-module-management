@@ -11,6 +11,7 @@ type KernelOsDtkMapping interface {
 	SetNodeInfo(kernelVersion, osImage string)
 	SetImageStreamInfo(osImage, dtkImage string)
 	GetImage(kernelVersion string) (string, error)
+	KernelsForOS(osVersion string) []string
 }
 
 type kernelOsDtkMapping struct {
@@ -44,6 +45,19 @@ func (skom *kernelOsDtkMapping) SetImageStreamInfo(osImage, dtkImage string) {
 	defer skom.osToDtkMutext.Unlock()
 
 	skom.osToDtk[osImage] = dtkImage
+}
+
+func (skom *kernelOsDtkMapping) KernelsForOS(osVersion string) []string {
+	skom.kernelToOsMutex.RLock()
+	defer skom.kernelToOsMutex.RUnlock()
+
+	var kernels []string
+	for kernel, osImage := range skom.kernelToOs {
+		if osVersion == osImage {
+			kernels = append(kernels, kernel)
+		}
+	}
+	return kernels
 }
 
 func (skom *kernelOsDtkMapping) GetImage(kernelVersion string) (string, error) {

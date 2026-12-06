@@ -52,6 +52,20 @@ func (mr *MockKernelOsDtkMappingMockRecorder) GetImage(kernelVersion any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImage", reflect.TypeOf((*MockKernelOsDtkMapping)(nil).GetImage), kernelVersion)
 }
 
+// KernelsForOS mocks base method.
+func (m *MockKernelOsDtkMapping) KernelsForOS(osVersion string) []string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "KernelsForOS", osVersion)
+	ret0, _ := ret[0].([]string)
+	return ret0
+}
+
+// KernelsForOS indicates an expected call of KernelsForOS.
+func (mr *MockKernelOsDtkMappingMockRecorder) KernelsForOS(osVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KernelsForOS", reflect.TypeOf((*MockKernelOsDtkMapping)(nil).KernelsForOS), osVersion)
+}
+
 // SetImageStreamInfo mocks base method.
 func (m *MockKernelOsDtkMapping) SetImageStreamInfo(osImage, dtkImage string) {
 	m.ctrl.T.Helper()
