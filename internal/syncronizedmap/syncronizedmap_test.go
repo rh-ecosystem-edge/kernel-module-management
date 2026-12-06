@@ -50,3 +50,40 @@ var _ = Describe("SetNodeInfo+SetImageStreamInfo+GetImage", func() {
 		Expect(image).To(Equal(dtkImage))
 	})
 })
+
+var _ = Describe("KernelsForOS", func() {
+	const (
+		osVersion      = "411.86.202210072320-0"
+		otherOSVersion = "411.86.202210072321-0"
+		kernelVersion  = "kernel-1.2.3"
+		realtimeKernel = "kernel-1.2.3+rt"
+	)
+
+	var mapping KernelOsDtkMapping
+
+	BeforeEach(func() {
+		mapping = NewKernelOsDtkMapping()
+	})
+
+	It("returns only the kernels registered for the requested OS", func() {
+		mapping.SetNodeInfo(kernelVersion, osVersion)
+		mapping.SetNodeInfo(realtimeKernel, osVersion)
+		mapping.SetNodeInfo("other-kernel", otherOSVersion)
+
+		Expect(mapping.KernelsForOS(osVersion)).To(ConsistOf(kernelVersion, realtimeKernel))
+		Expect(mapping.KernelsForOS(otherOSVersion)).To(ConsistOf("other-kernel"))
+		Expect(mapping.KernelsForOS("unknown-os")).To(BeEmpty())
+	})
+
+	It("returns an independent snapshot when a kernel is registered for another OS", func() {
+		mapping.SetNodeInfo(kernelVersion, osVersion)
+		snapshot := mapping.KernelsForOS(osVersion)
+		mapping.SetNodeInfo(kernelVersion, otherOSVersion)
+		mapping.SetImageStreamInfo(otherOSVersion, "new-dtk")
+
+		Expect(snapshot).To(ConsistOf(kernelVersion))
+		Expect(mapping.KernelsForOS(osVersion)).To(BeEmpty())
+		Expect(mapping.KernelsForOS(otherOSVersion)).To(ConsistOf(kernelVersion))
+		Expect(mapping.GetImage(kernelVersion)).To(Equal("new-dtk"))
+	})
+})
