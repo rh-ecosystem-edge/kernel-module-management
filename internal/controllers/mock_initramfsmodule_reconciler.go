@@ -40,21 +40,6 @@ func (m *MockinitramfsModuleReconcilerHelper) EXPECT() *MockinitramfsModuleRecon
 	return m.recorder
 }
 
-// areImagesReady mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) areImagesReady(ctx context.Context, irm *v1beta1.InitramfsModule) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "areImagesReady", ctx, irm)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// areImagesReady indicates an expected call of areImagesReady.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) areImagesReady(ctx, irm any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "areImagesReady", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).areImagesReady), ctx, irm)
-}
-
 // finalize mocks base method.
 func (m *MockinitramfsModuleReconcilerHelper) finalize(ctx context.Context, irm *v1beta1.InitramfsModule) error {
 	m.ctrl.T.Helper()
@@ -70,17 +55,17 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) finalize(ctx, irm any
 }
 
 // handleMIC mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) handleMIC(ctx context.Context, irm *v1beta1.InitramfsModule, nodes []v1.Node) error {
+func (m *MockinitramfsModuleReconcilerHelper) handleMIC(ctx context.Context, irm *v1beta1.InitramfsModule, kernelVersion string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "handleMIC", ctx, irm, nodes)
+	ret := m.ctrl.Call(m, "handleMIC", ctx, irm, kernelVersion)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // handleMIC indicates an expected call of handleMIC.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMIC(ctx, irm, nodes any) *gomock.Call {
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMIC(ctx, irm, kernelVersion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMIC", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMIC), ctx, irm, nodes)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMIC", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMIC), ctx, irm, kernelVersion)
 }
 
 // handleMachineConfigPool mocks base method.
@@ -125,6 +110,21 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleNodeLabels(ctx,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleNodeLabels", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleNodeLabels), ctx, irm, nodes)
 }
 
+// isKmodImageReady mocks base method.
+func (m *MockinitramfsModuleReconcilerHelper) isKmodImageReady(ctx context.Context, irm *v1beta1.InitramfsModule, kernelVersion string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "isKmodImageReady", ctx, irm, kernelVersion)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// isKmodImageReady indicates an expected call of isKmodImageReady.
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) isKmodImageReady(ctx, irm, kernelVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "isKmodImageReady", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).isKmodImageReady), ctx, irm, kernelVersion)
+}
+
 // listSelectedNodes mocks base method.
 func (m *MockinitramfsModuleReconcilerHelper) listSelectedNodes(ctx context.Context, irm *v1beta1.InitramfsModule) ([]v1.Node, error) {
 	m.ctrl.T.Helper()
@@ -138,4 +138,19 @@ func (m *MockinitramfsModuleReconcilerHelper) listSelectedNodes(ctx context.Cont
 func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) listSelectedNodes(ctx, irm any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "listSelectedNodes", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).listSelectedNodes), ctx, irm)
+}
+
+// resolveTargetKernel mocks base method.
+func (m *MockinitramfsModuleReconcilerHelper) resolveTargetKernel(ctx context.Context) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "resolveTargetKernel", ctx)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// resolveTargetKernel indicates an expected call of resolveTargetKernel.
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) resolveTargetKernel(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "resolveTargetKernel", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).resolveTargetKernel), ctx)
 }

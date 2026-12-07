@@ -437,6 +437,100 @@ var _ = Describe("InitramfsModuleReconcilerNodePredicate", func() {
 	})
 })
 
+var _ = Describe("InitramfsModuleReconcilerDTKPredicate", func() {
+	const (
+		firstRef   = "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:111"
+		nextRef    = "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:222"
+		mutableRef = "quay.io/openshift-release-dev/ocp-v4.0-art-dev:latest"
+	)
+	dtkKey := types.NamespacedName{Namespace: "openshift", Name: "driver-toolkit"}
+	p := InitramfsModuleReconcilerDTKPredicate()
+
+	dtkStream := func(ref string) *imagev1.ImageStream {
+		stream := &imagev1.ImageStream{ObjectMeta: metav1.ObjectMeta{
+			Name: dtkKey.Name, Namespace: dtkKey.Namespace,
+		}}
+		if ref != "" {
+			stream.Status.Tags = []imagev1.NamedTagEventList{{
+				Tag: "latest", Items: []imagev1.TagEvent{{DockerImageReference: ref}},
+			}}
+		}
+		return stream
+	}
+
+	It("admits the Driver Toolkit ImageStream at creation", func() {
+		Expect(p.Create(event.CreateEvent{Object: dtkStream("")})).To(BeTrue())
+	})
+
+	DescribeTable("uses the current import reference when image IDs are missing",
+		func(oldReference, newReference string, expected bool) {
+			update := event.UpdateEvent{ObjectOld: dtkStream(oldReference), ObjectNew: dtkStream(newReference)}
+			Expect(p.Update(update)).To(Equal(expected))
+		},
+		Entry("admits the first import of latest", "", firstRef, true),
+		Entry("admits a different current image", firstRef, nextRef, true),
+		Entry("rejects the removal of latest", firstRef, "", false),
+		Entry("rejects an unchanged latest image", firstRef, firstRef, false),
+	)
+
+	DescribeTable("compares the imported image IDs when available",
+		func(oldReference, newReference, newID string, expected bool) {
+			oldStream := dtkStream(oldReference)
+			oldStream.Status.Tags[0].Items[0].Image = "sha256:111"
+			newStream := dtkStream(newReference)
+			newStream.Status.Tags[0].Items[0].Image = newID
+
+			Expect(p.Update(event.UpdateEvent{ObjectOld: oldStream, ObjectNew: newStream})).To(Equal(expected))
+		},
+		Entry("admits a new image with the same pull reference", mutableRef, mutableRef, "sha256:222", true),
+		Entry("rejects a new pull reference for the same image", firstRef, "registry.example.com/openshift/driver-toolkit@sha256:111", "sha256:111", false),
+	)
+
+	DescribeTable("rejects updates that leave the current latest import in place",
+		func(modify func(*imagev1.ImageStream)) {
+			oldStream := dtkStream(firstRef)
+			newStream := oldStream.DeepCopy()
+			modify(newStream)
+
+			Expect(p.Update(event.UpdateEvent{ObjectOld: oldStream, ObjectNew: newStream})).To(BeFalse())
+		},
+		Entry("spec change", func(stream *imagev1.ImageStream) {
+			stream.Spec.Tags = []imagev1.TagReference{{Name: "latest", From: &v1.ObjectReference{Kind: "DockerImage", Name: nextRef}}}
+		}),
+		Entry("history change", func(stream *imagev1.ImageStream) {
+			tag := &stream.Status.Tags[0]
+			tag.Items = append(tag.Items, imagev1.TagEvent{DockerImageReference: nextRef})
+		}),
+		Entry("another tag", func(stream *imagev1.ImageStream) {
+			stream.Status.Tags = append(stream.Status.Tags, imagev1.NamedTagEventList{
+				Tag: "416.94.202401010001-0", Items: []imagev1.TagEvent{{DockerImageReference: nextRef}},
+			})
+		}),
+		Entry("metadata change", func(stream *imagev1.ImageStream) {
+			stream.Annotations = map[string]string{"check": "updated"}
+		}),
+	)
+
+	DescribeTable("rejects create and update events for another ImageStream",
+		func(key types.NamespacedName) {
+			stream := dtkStream(firstRef)
+			stream.Namespace, stream.Name = key.Namespace, key.Name
+			updated := stream.DeepCopy()
+			updated.Status.Tags[0].Items[0].DockerImageReference = nextRef
+
+			Expect(p.Create(event.CreateEvent{Object: stream})).To(BeFalse())
+			Expect(p.Update(event.UpdateEvent{ObjectOld: stream, ObjectNew: updated})).To(BeFalse())
+		},
+		Entry("different name", types.NamespacedName{Namespace: "openshift", Name: "other"}),
+		Entry("different namespace", types.NamespacedName{Namespace: "other", Name: "driver-toolkit"}),
+	)
+
+	It("rejects delete and generic events for the Driver Toolkit", func() {
+		Expect(p.Delete(event.DeleteEvent{Object: dtkStream(firstRef)})).To(BeFalse())
+		Expect(p.Generic(event.GenericEvent{Object: dtkStream(firstRef)})).To(BeFalse())
+	})
+})
+
 var _ = Describe("InitramfsModuleReconcilerMICPredicate", func() {
 	var p predicate.Predicate
 
@@ -561,6 +655,47 @@ var _ = Describe("FindInitramfsModulesForNode", func() {
 		Expect(f.FindInitramfsModulesForNode(ctx, node)).To(Equal([]reconcile.Request{{
 			NamespacedName: types.NamespacedName{Name: "nic", Namespace: "ns"},
 		}}))
+	})
+})
+
+var _ = Describe("FindInitramfsModulesForDTK", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		mockCtrl = gomock.NewController(GinkgoT())
+		clnt = mockClient.NewMockClient(mockCtrl)
+		f = New(clnt, nil)
+		ctx = context.Background()
+	})
+
+	stream := &imagev1.ImageStream{ObjectMeta: metav1.ObjectMeta{
+		Name: "driver-toolkit", Namespace: "openshift",
+	}}
+
+	It("returns the InitramfsModule request in its own namespace", func() {
+		irmKey := types.NamespacedName{Name: "nic", Namespace: "modules"}
+		clnt.EXPECT().List(ctx, gomock.Any()).DoAndReturn(
+			func(_ context.Context, list *kmmv1beta1.InitramfsModuleList, _ ...client.ListOption) error {
+				list.Items = []kmmv1beta1.InitramfsModule{{
+					ObjectMeta: metav1.ObjectMeta{Name: irmKey.Name, Namespace: irmKey.Namespace},
+				}}
+				return nil
+			},
+		)
+
+		Expect(f.FindInitramfsModulesForDTK(ctx, stream)).To(Equal([]reconcile.Request{{NamespacedName: irmKey}}))
+	})
+
+	It("returns no request when the cluster has no InitramfsModule", func() {
+		clnt.EXPECT().List(ctx, gomock.Any()).Return(nil)
+
+		Expect(f.FindInitramfsModulesForDTK(ctx, stream)).To(BeEmpty())
+	})
+
+	It("returns no request when listing InitramfsModules fails", func() {
+		clnt.EXPECT().List(ctx, gomock.Any()).Return(errors.New("list failed"))
+
+		Expect(f.FindInitramfsModulesForDTK(ctx, stream)).To(BeEmpty())
 	})
 })
 

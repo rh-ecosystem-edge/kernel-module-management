@@ -3,21 +3,30 @@ package controllers
 import (
 	"context"
 	"errors"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	imagev1 "github.com/openshift/api/image/v1"
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	kmmclient "github.com/rh-ecosystem-edge/kernel-module-management/internal/client"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/filter"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mic"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/node"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/syncronizedmap"
 	"go.uber.org/mock/gomock"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -65,6 +74,7 @@ func imageSpec(kernel string, build *kmmv1beta1.Build, sign *kmmv1beta1.Sign, ir
 }
 
 var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
+	const targetKernel = "6.2.0"
 	var (
 		ctrl       *gomock.Controller
 		mockHelper *MockinitramfsModuleReconcilerHelper
@@ -103,8 +113,32 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		Expect(err.Error()).To(ContainSubstring("finalize failed"))
 	})
 
+	It("requeues every 20 seconds while the target kernel is unknown", func() {
+		irm := newIRM(nil, nil, nil)
+		retry := reconcile.Result{RequeueAfter: 20 * time.Second}
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return("", nil).Times(2)
+
+		for range 2 {
+			result, err := r.Reconcile(ctx, irm)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(retry))
+		}
+	})
+
+	It("returns the target kernel selection error before writing any resources", func() {
+		irm := newIRM(nil, nil, nil)
+		failure := errors.New("could not resolve a kernel")
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return("", failure)
+
+		_, err := r.Reconcile(ctx, irm)
+
+		Expect(err).To(MatchError(failure))
+	})
+
 	It("returns the list error and does not build images", func() {
 		irm := newIRM(nil, nil, nil)
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nil, errors.New("list failed"))
 
 		_, err := r.Reconcile(ctx, irm)
@@ -116,6 +150,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the node label error and does not build images", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(errors.New("label failed"))
 
@@ -129,10 +164,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
+			mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil),
 			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
 			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
-			mockHelper.EXPECT().handleMIC(ctx, irm, nodes).Return(nil),
-			mockHelper.EXPECT().areImagesReady(ctx, irm).Return(true, nil),
+			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
+			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil),
 			mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil),
 			mockHelper.EXPECT().handleMachineOSConfig(ctx, irm).Return(nil),
 		)
@@ -146,9 +182,10 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the handleMIC error", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil)
-		mockHelper.EXPECT().handleMIC(ctx, irm, nodes).Return(errors.New("apply failed"))
+		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(errors.New("apply failed"))
 
 		_, err := r.Reconcile(ctx, irm)
 
@@ -160,10 +197,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
+			mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil),
 			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
 			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
-			mockHelper.EXPECT().handleMIC(ctx, irm, nodes).Return(nil),
-			mockHelper.EXPECT().areImagesReady(ctx, irm).Return(false, nil),
+			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
+			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(false, nil),
 		)
 
 		res, err := r.Reconcile(ctx, irm)
@@ -176,10 +214,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
+			mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil),
 			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
 			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
-			mockHelper.EXPECT().handleMIC(ctx, irm, nodes).Return(nil),
-			mockHelper.EXPECT().areImagesReady(ctx, irm).Return(false, errors.New("get failed")),
+			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
+			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(false, errors.New("get failed")),
 		)
 
 		_, err := r.Reconcile(ctx, irm)
@@ -191,10 +230,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the MachineConfigPool error", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil)
-		mockHelper.EXPECT().handleMIC(ctx, irm, nodes).Return(nil)
-		mockHelper.EXPECT().areImagesReady(ctx, irm).Return(true, nil)
+		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil)
+		mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil)
 		mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(errors.New("mcp failed"))
 
 		_, err := r.Reconcile(ctx, irm)
@@ -206,10 +246,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the MachineOSConfig error", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().resolveTargetKernel(ctx).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil)
-		mockHelper.EXPECT().handleMIC(ctx, irm, nodes).Return(nil)
-		mockHelper.EXPECT().areImagesReady(ctx, irm).Return(true, nil)
+		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil)
+		mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil)
 		mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil)
 		mockHelper.EXPECT().handleMachineOSConfig(ctx, irm).Return(errors.New("mc failed"))
 
@@ -217,6 +258,132 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("mc failed"))
+	})
+})
+
+var _ = Describe("InitramfsModule target kernel selection", func() {
+	const (
+		targetOS       = "411.86.202210072320-0"
+		oldOS          = "411.86.202210072319-0"
+		targetRef      = "quay.io/openshift/dtk@sha256:target"
+		oldRef         = "quay.io/openshift/dtk@sha256:old"
+		targetKernel   = "5.14.0-427.el9.x86_64"
+		otherKernel    = "5.14.0-426.el9.x86_64"
+		realtimeKernel = "5.14.0-427.13.1.rt14.320.el9.x86_64+rt"
+		arm64Kernel    = "5.14.0-427.el9.aarch64"
+	)
+	var (
+		ctx       context.Context
+		clnt      client.Client
+		mapping   syncronizedmap.KernelOsDtkMapping
+		helper    *initramfsModuleReconcilerHelperImpl
+		streamKey = client.ObjectKey{Namespace: "openshift", Name: "driver-toolkit"}
+	)
+
+	importedTag := func(tag string, refs ...string) imagev1.NamedTagEventList {
+		history := imagev1.NamedTagEventList{Tag: tag}
+		for _, ref := range refs {
+			history.Items = append(history.Items, imagev1.TagEvent{DockerImageReference: ref})
+		}
+		return history
+	}
+	createStream := func(tags ...imagev1.NamedTagEventList) {
+		Expect(clnt.Create(ctx, &imagev1.ImageStream{
+			ObjectMeta: metav1.ObjectMeta{Namespace: streamKey.Namespace, Name: streamKey.Name},
+			Status:     imagev1.ImageStreamStatus{Tags: tags},
+		})).To(Succeed())
+	}
+	createTargetStream := func() {
+		createStream(importedTag("latest", targetRef), importedTag(targetOS, targetRef))
+	}
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme := runtime.NewScheme()
+		Expect(imagev1.Install(scheme)).To(Succeed())
+		clnt = fake.NewClientBuilder().WithScheme(scheme).Build()
+		mapping = syncronizedmap.NewKernelOsDtkMapping()
+		helper = &initramfsModuleReconcilerHelperImpl{
+			client:             clnt,
+			kernelOsDtkMapping: mapping,
+		}
+	})
+
+	It("uses the current imported tags to select the target kernel", func() {
+		createStream(importedTag("latest", targetRef, oldRef), importedTag(oldOS, oldRef, targetRef), importedTag(targetOS, targetRef))
+		mapping.SetNodeInfo(targetKernel, targetOS)
+		mapping.SetNodeInfo(otherKernel, oldOS)
+
+		kernel, err := helper.resolveTargetKernel(ctx)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kernel).To(Equal(targetKernel))
+	})
+
+	DescribeTable("returns an error when the DTK image cannot identify a single target OS",
+		func(tags []imagev1.NamedTagEventList) {
+			createStream(tags...)
+			kernel, err := helper.resolveTargetKernel(ctx)
+
+			Expect(err).To(HaveOccurred())
+			Expect(kernel).To(BeEmpty())
+		},
+		Entry("when latest is missing", []imagev1.NamedTagEventList{importedTag(targetOS, targetRef)}),
+		Entry("when latest has no imports", []imagev1.NamedTagEventList{importedTag("latest"), importedTag(targetOS, targetRef)}),
+		Entry("when latest has no current pull reference", []imagev1.NamedTagEventList{importedTag("latest", "", targetRef), importedTag(targetOS, targetRef)}),
+		Entry("when an old import is the only matching pull reference", []imagev1.NamedTagEventList{importedTag("latest", targetRef), importedTag(targetOS, oldRef, targetRef)}),
+		Entry("when the tag contains a suffix after the OS version", []imagev1.NamedTagEventList{importedTag("latest", targetRef), importedTag(targetOS+"-extra", targetRef)}),
+		Entry("when multiple release tags point to the current image", []imagev1.NamedTagEventList{importedTag("latest", targetRef), importedTag(oldOS, targetRef), importedTag(targetOS, targetRef)}),
+	)
+
+	It("returns ImageStream read failures", func() {
+		kernel, err := helper.resolveTargetKernel(ctx)
+
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected the ImageStream GET error to be preserved: %v", err)
+		Expect(kernel).To(BeEmpty())
+	})
+
+	It("returns an empty result until an eligible default kernel is known", func() {
+		createTargetStream()
+		mapping.SetNodeInfo(otherKernel, oldOS)
+
+		kernel, err := helper.resolveTargetKernel(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kernel).To(BeEmpty())
+
+		mapping.SetNodeInfo("", targetOS)
+		mapping.SetNodeInfo(realtimeKernel, targetOS)
+		mapping.SetNodeInfo(arm64Kernel, targetOS)
+		mapping.SetNodeInfo(arm64Kernel+"+64k", targetOS)
+		kernel, err = helper.resolveTargetKernel(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kernel).To(BeEmpty())
+
+		mapping.SetNodeInfo(targetKernel, targetOS)
+		kernel, err = helper.resolveTargetKernel(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kernel).To(Equal(targetKernel))
+	})
+
+	It("selects the default kernel when realtime and ARM64 kernels share the target OS", func() {
+		createTargetStream()
+		mapping.SetNodeInfo(targetKernel, targetOS)
+		mapping.SetNodeInfo(realtimeKernel, targetOS)
+		mapping.SetNodeInfo(arm64Kernel, targetOS)
+		mapping.SetNodeInfo(arm64Kernel+"+64k", targetOS)
+
+		kernel, err := helper.resolveTargetKernel(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kernel).To(Equal(targetKernel))
+	})
+
+	It("returns an error when multiple default kernels match the target OS", func() {
+		createTargetStream()
+		mapping.SetNodeInfo(targetKernel, targetOS)
+		mapping.SetNodeInfo(otherKernel, targetOS)
+
+		kernel, err := helper.resolveTargetKernel(ctx)
+		Expect(err).To(MatchError(ContainSubstring("multiple default kernels match RHCOS " + targetOS)))
+		Expect(kernel).To(BeEmpty())
 	})
 })
 
@@ -233,7 +400,7 @@ var _ = Describe("initramfsModuleReconcilerHelper", func() {
 		ctrl = gomock.NewController(GinkgoT())
 		mockNode = node.NewMockNode(ctrl)
 		mockMIC = mic.NewMockMIC(ctrl)
-		h = newInitramfsModuleReconcilerHelper(nil, mockMIC, mockNode, nil)
+		h = newInitramfsModuleReconcilerHelper(nil, mockMIC, mockNode, nil, nil)
 		ctx = context.Background()
 	})
 
@@ -272,26 +439,7 @@ var _ = Describe("initramfsModuleReconcilerHelper", func() {
 		Expect(err.Error()).To(ContainSubstring("list failed"))
 	})
 
-	It("does not patch the MIC when no nodes match", func() {
-		Expect(h.handleMIC(ctx, newIRM(nil, nil, nil), nil)).To(Succeed())
-	})
-
-	It("does not patch the MIC when every kernel is empty", func() {
-		irm := newIRM(nil, nil, nil)
-		nodes := []v1.Node{nodeWithKernel("empty", "")}
-
-		Expect(h.handleMIC(ctx, irm, nodes)).To(Succeed())
-	})
-
-	It("replaces + in the kernel and sets the MIC image fields", func() {
-		irm := newIRM(nil, nil, nil)
-		images := []kmmv1beta1.ModuleImageSpec{imageSpec("6.1.0-1-foo-bar", nil, nil, irm)}
-		expectPatch(irm, images, nil)
-
-		Expect(h.handleMIC(ctx, irm, []v1.Node{nodeWithKernel("n1", "6.1.0-1+foo+bar")})).To(Succeed())
-	})
-
-	It("sorts unique kernels and copies build, sign, and dirName", func() {
+	It("requests one image with a tag-safe suffix and the original kernel build input", func() {
 		build := &kmmv1beta1.Build{
 			DockerfileConfigMap: &v1.LocalObjectReference{Name: "dockerfile"},
 		}
@@ -300,38 +448,19 @@ var _ = Describe("initramfsModuleReconcilerHelper", func() {
 			CertSecret: &v1.LocalObjectReference{Name: "cert"},
 		}
 		irm := newIRM(nil, build, sign)
-		nodes := []v1.Node{
-			nodeWithKernel("b", "6.1.0-1+foo+bar"),
-			nodeWithKernel("a", "5.14.0-427.el9.x86_64"),
-			nodeWithKernel("c", "6.1.0-1+foo+bar"),
-		}
-		expectPatch(irm, []kmmv1beta1.ModuleImageSpec{
-			imageSpec("5.14.0-427.el9.x86_64", build, sign, irm),
-			imageSpec("6.1.0-1-foo-bar", build, sign, irm),
-		}, nil)
+		spec := imageSpec("6.1.0+rt+test", build, sign, irm)
+		spec.Image = imageRepo + "-6.1.0-rt-test"
+		expectPatch(irm, []kmmv1beta1.ModuleImageSpec{spec}, nil)
 
-		Expect(h.handleMIC(ctx, irm, nodes)).To(Succeed())
-	})
-
-	It("skips nodes whose kernel version is empty", func() {
-		irm := newIRM(nil, nil, nil)
-		nodes := []v1.Node{
-			nodeWithKernel("empty", ""),
-			nodeWithKernel("n1", "6.1.0"),
-		}
-		expectPatch(irm, []kmmv1beta1.ModuleImageSpec{imageSpec("6.1.0", nil, nil, irm)}, nil)
-
-		Expect(h.handleMIC(ctx, irm, nodes)).To(Succeed())
+		Expect(h.handleMIC(ctx, irm, "6.1.0+rt+test")).To(Succeed())
 	})
 
 	It("returns the CreateOrPatch error", func() {
 		irm := newIRM(nil, nil, nil)
-		expectPatch(irm, []kmmv1beta1.ModuleImageSpec{imageSpec("6.1.0", nil, nil, irm)}, errors.New("apply failed"))
+		failure := errors.New("apply failed")
+		expectPatch(irm, []kmmv1beta1.ModuleImageSpec{imageSpec("6.1.0", nil, nil, irm)}, failure)
 
-		err := h.handleMIC(ctx, irm, []v1.Node{nodeWithKernel("n1", "6.1.0")})
-
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("apply failed"))
+		Expect(h.handleMIC(ctx, irm, "6.1.0")).To(MatchError(failure))
 	})
 
 	It("finalizes without calling the API", func() {
@@ -340,21 +469,19 @@ var _ = Describe("initramfsModuleReconcilerHelper", func() {
 
 })
 
-var _ = Describe("areImagesReady", func() {
+var _ = Describe("kmod image readiness", func() {
+	const kernelVersion = "6.1.0"
+
 	var (
-		ctrl    *gomock.Controller
-		clnt    *kmmclient.MockClient
-		mockMIC *mic.MockMIC
-		h       initramfsModuleReconcilerHelper
-		ctx     context.Context
-		irm     *kmmv1beta1.InitramfsModule
+		clnt   *kmmclient.MockClient
+		helper initramfsModuleReconcilerHelper
+		ctx    context.Context
+		irm    *kmmv1beta1.InitramfsModule
 	)
 
 	BeforeEach(func() {
-		ctrl = gomock.NewController(GinkgoT())
-		clnt = kmmclient.NewMockClient(ctrl)
-		mockMIC = mic.NewMockMIC(ctrl)
-		h = newInitramfsModuleReconcilerHelper(clnt, mockMIC, nil, nil)
+		clnt = kmmclient.NewMockClient(gomock.NewController(GinkgoT()))
+		helper = newInitramfsModuleReconcilerHelper(clnt, mic.New(clnt, nil), nil, nil, nil)
 		ctx = context.Background()
 		irm = newIRM(nil, nil, nil)
 	})
@@ -362,46 +489,44 @@ var _ = Describe("areImagesReady", func() {
 	It("is not ready when the ModuleImagesConfig does not exist", func() {
 		clnt.EXPECT().Get(ctx, client.ObjectKey{Name: "irm-" + irmName, Namespace: irmNS}, gomock.Any()).Return(notFound())
 
-		ready, err := h.areImagesReady(ctx, irm)
+		ready, err := helper.isKmodImageReady(ctx, irm, kernelVersion)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ready).To(BeFalse())
 	})
 
 	It("returns the Get error", func() {
-		clnt.EXPECT().Get(ctx, client.ObjectKey{Name: "irm-" + irmName, Namespace: irmNS}, gomock.Any()).Return(errors.New("get failed"))
+		failure := errors.New("get failed")
+		clnt.EXPECT().Get(ctx, client.ObjectKey{Name: "irm-" + irmName, Namespace: irmNS}, gomock.Any()).Return(failure)
 
-		ready, err := h.areImagesReady(ctx, irm)
+		ready, err := helper.isKmodImageReady(ctx, irm, kernelVersion)
 
-		Expect(err).To(MatchError(ContainSubstring("get failed")))
+		Expect(err).To(MatchError(failure))
 		Expect(ready).To(BeFalse())
 	})
 
-	It("is not ready when an image does not exist", func() {
-		micObj := existingInitramfsMIC()
-		expectGetMIC(clnt, ctx, micObj)
-		mockMIC.EXPECT().DoAllImagesExist(gomock.Any()).Return(false)
+	DescribeTable("checks the requested image in MIC status",
+		func(status []kmmv1beta1.ModuleImageState, expectedReady bool) {
+			micObj := existingInitramfsMIC()
+			micObj.Status.ImagesStates = status
+			expectGetMIC(clnt, ctx, micObj)
 
-		ready, err := h.areImagesReady(ctx, irm)
+			ready, err := helper.isKmodImageReady(ctx, irm, kernelVersion)
 
-		Expect(err).NotTo(HaveOccurred())
-		Expect(ready).To(BeFalse())
-	})
-
-	It("is ready when every image exists", func() {
-		micObj := existingInitramfsMIC()
-		expectGetMIC(clnt, ctx, micObj)
-		mockMIC.EXPECT().DoAllImagesExist(gomock.Any()).DoAndReturn(func(got *kmmv1beta1.ModuleImagesConfig) bool {
-			Expect(got.Name).To(Equal(micObj.Name))
-			Expect(got.Status.ImagesStates).To(Equal(micObj.Status.ImagesStates))
-			return true
-		})
-
-		ready, err := h.areImagesReady(ctx, irm)
-
-		Expect(err).NotTo(HaveOccurred())
-		Expect(ready).To(BeTrue())
-	})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ready).To(Equal(expectedReady))
+		},
+		Entry("with no reported image state", nil, false),
+		Entry("when only the previous kernel image exists", []kmmv1beta1.ModuleImageState{
+			{Image: imageRepo + "-6.0.0", Status: kmmv1beta1.ImageExists},
+		}, false),
+		Entry("when the requested image still needs building", []kmmv1beta1.ModuleImageState{
+			{Image: imageRepo + "-" + kernelVersion, Status: kmmv1beta1.ImageNeedsBuilding},
+		}, false),
+		Entry("when the requested image exists and spec is empty", []kmmv1beta1.ModuleImageState{
+			{Image: imageRepo + "-" + kernelVersion, Status: kmmv1beta1.ImageExists},
+		}, true),
+	)
 })
 
 var _ = Describe("handleNodeLabels", func() {
@@ -415,7 +540,7 @@ var _ = Describe("handleNodeLabels", func() {
 	BeforeEach(func() {
 		ctrl = gomock.NewController(GinkgoT())
 		mockNode = node.NewMockNode(ctrl)
-		h = newInitramfsModuleReconcilerHelper(nil, nil, mockNode, nil)
+		h = newInitramfsModuleReconcilerHelper(nil, nil, mockNode, nil, nil)
 		ctx = context.Background()
 	})
 
@@ -480,7 +605,7 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 		ctrl = gomock.NewController(GinkgoT())
 		clnt = kmmclient.NewMockClient(ctrl)
 		mockMCFG = mcfg.NewMockMCFG(ctrl)
-		h = newInitramfsModuleReconcilerHelper(clnt, nil, nil, mockMCFG)
+		h = newInitramfsModuleReconcilerHelper(clnt, nil, nil, mockMCFG, nil)
 	})
 
 	It("creates the pool without an ownerReference", func() {
@@ -615,6 +740,8 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 })
 
 var _ = Describe("InitramfsModuleReconciler resource integration", func() {
+	const osVersion = "411.86.202210072320-0"
+	dtkKey := client.ObjectKey{Namespace: "openshift", Name: "driver-toolkit"}
 	var (
 		ctx      context.Context
 		ctrl     *gomock.Controller
@@ -630,7 +757,9 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 		clnt = kmmclient.NewMockClient(ctrl)
 		mockMIC = mic.NewMockMIC(ctrl)
 		mockNode = node.NewMockNode(ctrl)
-		r = NewInitramfsModuleReconciler(clnt, mockMIC, mockNode, mcfg.NewMCFG(""), nil)
+		mapping := syncronizedmap.NewKernelOsDtkMapping()
+		mapping.SetNodeInfo("6.1.0", osVersion)
+		r = NewInitramfsModuleReconciler(clnt, mockMIC, mockNode, mcfg.NewMCFG(""), nil, mapping)
 	})
 
 	DescribeTable("creates or patches KMM resources only when images are ready", func(ready, exists bool) {
@@ -639,15 +768,30 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		var pool *mcfgv1.MachineConfigPool
 		var mosc *mcfgv1.MachineOSConfig
+		targetImage := imageSpec("6.1.0", nil, nil, irm)
+		micObj := existingInitramfsMIC()
+		var imageState kmmv1beta1.ImageState
+		if ready {
+			imageState = kmmv1beta1.ImageExists
+		}
 		calls := []*gomock.Call{
+			clnt.EXPECT().Get(ctx, dtkKey, gomock.AssignableToTypeOf(&imagev1.ImageStream{})).DoAndReturn(
+				func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+					obj.(*imagev1.ImageStream).Status.Tags = []imagev1.NamedTagEventList{
+						{Tag: "latest", Items: []imagev1.TagEvent{{DockerImageReference: "dtk"}}},
+						{Tag: osVersion, Items: []imagev1.TagEvent{{DockerImageReference: "dtk"}}},
+					}
+					return nil
+				},
+			),
 			mockNode.EXPECT().GetAllNodesBySelector(ctx, selector).Return(nodes, nil),
 			mockMIC.EXPECT().CreateOrPatch(
 				ctx, "irm-"+irmName, irmNS,
 				[]kmmv1beta1.ModuleImageSpec{imageSpec("6.1.0", nil, nil, irm)},
 				irm.Spec.ImageRepoSecret, v1.PullPolicy(""), true, nil, nil, irm,
 			).Return(nil),
-			expectGetMIC(clnt, ctx, existingInitramfsMIC()),
-			mockMIC.EXPECT().DoAllImagesExist(gomock.Any()).Return(ready),
+			expectGetMIC(clnt, ctx, micObj),
+			mockMIC.EXPECT().GetImageState(micObj, targetImage.Image).Return(imageState),
 		}
 		poolBefore := &mcfgv1.MachineConfigPool{ObjectMeta: metav1.ObjectMeta{
 			Name: mcfg.InitramfsPoolName, UID: "pool-uid", Annotations: map[string]string{"keep": "yes"},
@@ -707,6 +851,128 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 		}
 	}, Entry("image pending", false, false), Entry("image ready with new resources", true, false), Entry("image ready with existing unstamped resources", true, true))
 
+})
+
+var _ = Describe("InitramfsModule Driver Toolkit events", func() {
+	It("requests kmod images on creation and a new latest import, while ignoring history-only updates", func() {
+		const (
+			firstOS     = "416.94.202401010000-0"
+			secondOS    = "416.94.202401010001-0"
+			firstKernel = "5.14.0-1.el9.x86_64"
+			nextKernel  = "5.14.0-2.el9.x86_64"
+			firstID     = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+			secondID    = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+			firstImage  = imageRepo + "-" + firstKernel
+			nextImage   = imageRepo + "-" + nextKernel
+		)
+		firstImport := imagev1.TagEvent{Image: firstID, DockerImageReference: "quay.io/example/driver-toolkit@" + firstID}
+		secondImport := imagev1.TagEvent{Image: secondID, DockerImageReference: "quay.io/example/driver-toolkit@" + secondID}
+
+		ctx := context.Background()
+		testScheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(testScheme)).To(Succeed())
+		Expect(imagev1.Install(testScheme)).To(Succeed())
+		Expect(mcfgv1.Install(testScheme)).To(Succeed())
+
+		irm := newIRM(nil, nil, nil)
+		irm.UID = "initramfs-module"
+		dtkKey := client.ObjectKey{Namespace: "openshift", Name: "driver-toolkit"}
+		stream := &imagev1.ImageStream{
+			ObjectMeta: metav1.ObjectMeta{Namespace: dtkKey.Namespace, Name: dtkKey.Name},
+			Status: imagev1.ImageStreamStatus{
+				Tags: []imagev1.NamedTagEventList{
+					{Tag: "latest", Items: []imagev1.TagEvent{firstImport}},
+					{Tag: firstOS, Items: []imagev1.TagEvent{firstImport}},
+					{Tag: secondOS, Items: []imagev1.TagEvent{secondImport}},
+				},
+			},
+		}
+		clnt := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(irm, stream).
+			WithStatusSubresource(&imagev1.ImageStream{}, &kmmv1beta1.InitramfsModule{}, &kmmv1beta1.ModuleImagesConfig{}).
+			Build()
+
+		mapping := syncronizedmap.NewKernelOsDtkMapping()
+		mapping.SetNodeInfo(firstKernel, firstOS)
+		mapping.SetNodeInfo(nextKernel, secondOS)
+		mapping.SetNodeInfo("5.14.0-2.rt14.320.el9.x86_64+rt", secondOS)
+		mapping.SetNodeInfo("5.14.0-2.el9.aarch64+64k", secondOS)
+
+		mocks := gomock.NewController(GinkgoT())
+		nodeAPI := node.NewMockNode(mocks)
+		nodeAPI.EXPECT().GetAllNodesBySelector(ctx, workerSelector).Return(nil, nil).Times(3)
+		mcfgAPI := mcfg.NewMockMCFG(mocks)
+		micAPI := mic.New(clnt, testScheme)
+		filterAPI := filter.New(clnt, nil)
+		r := NewInitramfsModuleReconciler(clnt, micAPI, nodeAPI, mcfgAPI, filterAPI, mapping)
+		reconciler := reconcile.AsReconciler[*kmmv1beta1.InitramfsModule](clnt, r)
+
+		dtkPredicate := filter.InitramfsModuleReconcilerDTKPredicate()
+		dtkHandler := handler.EnqueueRequestsFromMapFunc(filterAPI.FindInitramfsModulesForDTK)
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+
+		dispatchUpdate := func(update event.UpdateEvent) {
+			if dtkPredicate.Update(update) {
+				dtkHandler.Update(ctx, update, queue)
+			}
+		}
+		reconcileRequest := func() {
+			GinkgoHelper()
+			Expect(queue.Len()).To(Equal(1))
+			request, shutdown := queue.Get()
+			Expect(shutdown).To(BeFalse())
+			defer queue.Done(request)
+			Expect(request.NamespacedName).To(Equal(client.ObjectKeyFromObject(irm)))
+			result, err := reconciler.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(reconcile.Result{}))
+		}
+
+		Expect(clnt.Get(ctx, dtkKey, stream)).To(Succeed())
+		create := event.CreateEvent{Object: stream}
+		Expect(dtkPredicate.Create(create)).To(BeTrue())
+		dtkHandler.Create(ctx, create, queue)
+		reconcileRequest()
+
+		micObj, err := micAPI.Get(ctx, "irm-"+irmName, irmNS)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(metav1.IsControlledBy(micObj, irm)).To(BeTrue())
+		Expect(micObj.Spec.Images).To(Equal([]kmmv1beta1.ModuleImageSpec{
+			{Image: firstImage, KernelVersion: firstKernel, DirName: irm.Spec.DirName},
+		}))
+		micAPI.SetImageStatus(micObj, firstImage, kmmv1beta1.ImageExists)
+		Expect(clnt.Status().Update(ctx, micObj)).To(Succeed())
+
+		nextStream := stream.DeepCopy()
+		nextStream.Status.Tags[0].Items = []imagev1.TagEvent{secondImport, firstImport}
+		Expect(clnt.Status().Update(ctx, nextStream)).To(Succeed())
+		Expect(nextStream.Spec).To(Equal(stream.Spec))
+		update := event.UpdateEvent{ObjectOld: stream, ObjectNew: nextStream}
+		dispatchUpdate(update)
+		reconcileRequest()
+
+		micObj, err = micAPI.Get(ctx, "irm-"+irmName, irmNS)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(metav1.IsControlledBy(micObj, irm)).To(BeTrue())
+		Expect(micObj.Spec.Images).To(Equal([]kmmv1beta1.ModuleImageSpec{
+			{Image: nextImage, KernelVersion: nextKernel, DirName: irm.Spec.DirName},
+		}))
+		Expect(micAPI.GetImageState(micObj, firstImage)).To(Equal(kmmv1beta1.ImageExists))
+		Expect(micAPI.GetImageState(micObj, nextImage)).To(BeEmpty())
+
+		prunedStream := nextStream.DeepCopy()
+		prunedStream.Status.Tags[0].Items = prunedStream.Status.Tags[0].Items[:1]
+		Expect(clnt.Status().Update(ctx, prunedStream)).To(Succeed())
+		dispatchUpdate(event.UpdateEvent{ObjectOld: nextStream, ObjectNew: prunedStream})
+		Expect(queue.Len()).To(BeZero())
+
+		resourceVersion := micObj.ResourceVersion
+		dispatchUpdate(update)
+		reconcileRequest()
+		micObj, err = micAPI.Get(ctx, "irm-"+irmName, irmNS)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(micObj.ResourceVersion).To(Equal(resourceVersion))
+	})
 })
 
 func existingInitramfsMIC() *kmmv1beta1.ModuleImagesConfig {
