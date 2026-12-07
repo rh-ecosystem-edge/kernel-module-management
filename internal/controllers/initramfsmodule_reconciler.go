@@ -20,15 +20,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
+	"time"
 
+	imagev1 "github.com/openshift/api/image/v1"
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/filter"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mic"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/node"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/syncronizedmap"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/utils"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +48,8 @@ import (
 const InitramfsModuleReconcilerName = "InitramfsModuleReconciler"
 
 const workerNodeLabelKey = "node-role.kubernetes.io/worker"
+
+const targetKernelRetry = 20 * time.Second
 
 // +kubebuilder:rbac:groups=kmm.sigs.x-k8s.io,resources=initramfsmodules,verbs=get;list;patch;update;watch
 // +kubebuilder:rbac:groups=kmm.sigs.x-k8s.io,resources=initramfsmodules/status,verbs=get;patch;update
@@ -64,9 +70,10 @@ func NewInitramfsModuleReconciler(
 	nodeAPI node.Node,
 	mcfgAPI mcfg.MCFG,
 	filter *filter.Filter,
+	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping,
 ) *initramfsModuleReconciler {
 	return &initramfsModuleReconciler{
-		helper: newInitramfsModuleReconcilerHelper(client, micAPI, nodeAPI, mcfgAPI),
+		helper: newInitramfsModuleReconcilerHelper(client, micAPI, nodeAPI, mcfgAPI, kernelOsDtkMapping),
 		filter: filter,
 	}
 }
@@ -81,6 +88,11 @@ func (r *initramfsModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForNode),
 			builder.WithPredicates(filter.InitramfsModuleReconcilerNodePredicate()),
 		).
+		Watches(
+			&imagev1.ImageStream{},
+			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForDTK),
+			builder.WithPredicates(filter.InitramfsModuleReconcilerDTKPredicate()),
+		).
 		Named(InitramfsModuleReconcilerName).
 		Complete(reconcile.AsReconciler[*kmmv1beta1.InitramfsModule](mgr.GetClient(), r))
 }
@@ -89,6 +101,14 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 	res := ctrl.Result{}
 	if irm.GetDeletionTimestamp() != nil {
 		return res, r.helper.finalize(ctx, irm)
+	}
+
+	kernel, err := r.helper.resolveTargetKernel(ctx)
+	if err != nil {
+		return res, err
+	}
+	if kernel == "" {
+		return ctrl.Result{RequeueAfter: targetKernelRetry}, nil
 	}
 
 	nodes, err := r.helper.listSelectedNodes(ctx, irm)
@@ -100,10 +120,10 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 		return res, err
 	}
 
-	if err = r.helper.handleMIC(ctx, irm, nodes); err != nil {
+	if err = r.helper.handleMIC(ctx, irm, kernel); err != nil {
 		return res, err
 	}
-	ready, err := r.helper.areImagesReady(ctx, irm)
+	ready, err := r.helper.isKmodImageReady(ctx, irm, kernel)
 	if err != nil {
 		return res, err
 	}
@@ -123,29 +143,87 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 //go:generate mockgen -source=initramfsmodule_reconciler.go -package=controllers -destination=mock_initramfsmodule_reconciler.go initramfsModuleReconcilerHelper
 
 type initramfsModuleReconcilerHelper interface {
+	resolveTargetKernel(ctx context.Context) (string, error)
 	listSelectedNodes(ctx context.Context, irm *kmmv1beta1.InitramfsModule) ([]v1.Node, error)
 	handleNodeLabels(ctx context.Context, irm *kmmv1beta1.InitramfsModule, nodes []v1.Node) error
-	handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, nodes []v1.Node) error
-	areImagesReady(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (bool, error)
+	handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) error
+	isKmodImageReady(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) (bool, error)
 	finalize(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
 	handleMachineConfigPool(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
 	handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
 }
 
 type initramfsModuleReconcilerHelperImpl struct {
-	client  client.Client
-	micAPI  mic.MIC
-	nodeAPI node.Node
-	mcfgAPI mcfg.MCFG
+	client             client.Client
+	micAPI             mic.MIC
+	nodeAPI            node.Node
+	mcfgAPI            mcfg.MCFG
+	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping
 }
 
-func newInitramfsModuleReconcilerHelper(cl client.Client, micAPI mic.MIC, nodeAPI node.Node, mcfgAPI mcfg.MCFG) initramfsModuleReconcilerHelper {
+func newInitramfsModuleReconcilerHelper(
+	cl client.Client,
+	micAPI mic.MIC,
+	nodeAPI node.Node,
+	mcfgAPI mcfg.MCFG,
+	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping,
+) initramfsModuleReconcilerHelper {
 	return &initramfsModuleReconcilerHelperImpl{
-		client:  cl,
-		micAPI:  micAPI,
-		nodeAPI: nodeAPI,
-		mcfgAPI: mcfgAPI,
+		client:             cl,
+		micAPI:             micAPI,
+		nodeAPI:            nodeAPI,
+		mcfgAPI:            mcfgAPI,
+		kernelOsDtkMapping: kernelOsDtkMapping,
 	}
+}
+
+func (h *initramfsModuleReconcilerHelperImpl) resolveTargetKernel(ctx context.Context) (string, error) {
+	key := client.ObjectKey{Namespace: constants.DTKImageStreamNamespace, Name: constants.DTKImageStreamName}
+	var stream imagev1.ImageStream
+	if err := h.client.Get(ctx, key, &stream); err != nil {
+		return "", fmt.Errorf("get Driver Toolkit ImageStream %s: %w", key, err)
+	}
+
+	osVersion, err := targetRHCOSVersion(&stream)
+	if err != nil {
+		return "", err
+	}
+
+	var selectedKernel string
+	for _, kernel := range h.kernelOsDtkMapping.KernelsForOS(osVersion) {
+		kernelRelease, _, _ := strings.Cut(kernel, "+")
+		if kernel == "" || strings.HasSuffix(kernel, "+rt") || strings.HasSuffix(kernelRelease, ".aarch64") {
+			continue
+		}
+		if selectedKernel != "" {
+			return "", fmt.Errorf("multiple default kernels match RHCOS %s", osVersion)
+		}
+		selectedKernel = kernel
+	}
+	return selectedKernel, nil
+}
+
+func targetRHCOSVersion(stream *imagev1.ImageStream) (string, error) {
+	latestReference := utils.CurrentImageStreamTag(stream, "latest").DockerImageReference
+	if latestReference == "" {
+		return "", errors.New("Driver Toolkit ImageStream has no current latest image")
+	}
+
+	var target string
+	for _, tag := range stream.Status.Tags {
+		if tag.Tag == "" || osVersionRegexp.FindString(tag.Tag) != tag.Tag || len(tag.Items) == 0 ||
+			tag.Items[0].DockerImageReference != latestReference {
+			continue
+		}
+		if target != "" {
+			return "", errors.New("multiple RHCOS tags match the latest Driver Toolkit image")
+		}
+		target = tag.Tag
+	}
+	if target == "" {
+		return "", errors.New("no RHCOS tag matches the latest Driver Toolkit image")
+	}
+	return target, nil
 }
 
 func (h *initramfsModuleReconcilerHelperImpl) listSelectedNodes(ctx context.Context, irm *kmmv1beta1.InitramfsModule) ([]v1.Node, error) {
@@ -172,40 +250,19 @@ func (h *initramfsModuleReconcilerHelperImpl) handleNodeLabels(ctx context.Conte
 	return errors.Join(errs...)
 }
 
-func (h *initramfsModuleReconcilerHelperImpl) handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, nodes []v1.Node) error {
-	seen := make(map[string]struct{}, len(nodes))
-	kernels := make([]string, 0, len(nodes))
-	for i := range nodes {
-		kernel := strings.ReplaceAll(nodes[i].Status.NodeInfo.KernelVersion, "+", "-")
-		if kernel == "" {
-			continue
-		}
-		if _, ok := seen[kernel]; ok {
-			continue
-		}
-		seen[kernel] = struct{}{}
-		kernels = append(kernels, kernel)
-	}
-	if len(kernels) == 0 {
-		return nil
-	}
-	sort.Strings(kernels)
-
-	images := make([]kmmv1beta1.ModuleImageSpec, 0, len(kernels))
-	for _, kernel := range kernels {
-		images = append(images, kmmv1beta1.ModuleImageSpec{
-			Image:         irm.Spec.ContainerImage + "-" + kernel,
-			KernelVersion: kernel,
-			Build:         irm.Spec.Build,
-			Sign:          irm.Spec.Sign,
-			DirName:       irm.Spec.DirName,
-		})
+func (h *initramfsModuleReconcilerHelperImpl) handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) error {
+	image := kmmv1beta1.ModuleImageSpec{
+		Image:         initramfsImageName(irm, kernelVersion),
+		KernelVersion: kernelVersion,
+		Build:         irm.Spec.Build,
+		Sign:          irm.Spec.Sign,
+		DirName:       irm.Spec.DirName,
 	}
 	return h.micAPI.CreateOrPatch(
 		ctx,
 		initramfsMICName(irm),
 		irm.Namespace,
-		images,
+		[]kmmv1beta1.ModuleImageSpec{image},
 		irm.Spec.ImageRepoSecret,
 		"",
 		true,
@@ -215,7 +272,7 @@ func (h *initramfsModuleReconcilerHelperImpl) handleMIC(ctx context.Context, irm
 	)
 }
 
-func (h *initramfsModuleReconcilerHelperImpl) areImagesReady(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (bool, error) {
+func (h *initramfsModuleReconcilerHelperImpl) isKmodImageReady(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) (bool, error) {
 	micObj := &kmmv1beta1.ModuleImagesConfig{}
 	key := client.ObjectKey{Name: initramfsMICName(irm), Namespace: irm.Namespace}
 	err := h.client.Get(ctx, key, micObj)
@@ -223,9 +280,15 @@ func (h *initramfsModuleReconcilerHelperImpl) areImagesReady(ctx context.Context
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("failed to get ModuleImagesConfig %s/%s: %v", irm.Namespace, key.Name, err)
+		return false, fmt.Errorf("get ModuleImagesConfig %s: %w", key, err)
 	}
-	return h.micAPI.DoAllImagesExist(micObj), nil
+	image := initramfsImageName(irm, kernelVersion)
+	imageStatus := h.micAPI.GetImageState(micObj, image)
+	return imageStatus == kmmv1beta1.ImageExists, nil
+}
+
+func initramfsImageName(irm *kmmv1beta1.InitramfsModule, kernelVersion string) string {
+	return irm.Spec.ContainerImage + "-" + strings.ReplaceAll(kernelVersion, "+", "-")
 }
 
 func initramfsMICName(irm *kmmv1beta1.InitramfsModule) string {

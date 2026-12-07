@@ -3,6 +3,7 @@ package constants
 const (
 	OCPBuilderServiceAccountName = "builder"
 	DTKImageStreamNamespace      = "openshift"
+	DTKImageStreamName           = "driver-toolkit"
 
 	ModuleNameLabel        = "kmm.node.kubernetes.io/module.name"
 	ModuleNamespaceLabel   = "kmm.node.kubernetes.io/module.namespace"

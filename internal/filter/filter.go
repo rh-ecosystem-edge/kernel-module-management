@@ -292,6 +292,37 @@ func InitramfsModuleReconcilerMICPredicate() predicate.Predicate {
 	}
 }
 
+// InitramfsModuleReconcilerDTKPredicate admits creation and changes to the current DTK image.
+func InitramfsModuleReconcilerDTKPredicate() predicate.Predicate {
+	return predicate.And(
+		skipDeletions,
+		predicate.Funcs{
+			GenericFunc: func(event.GenericEvent) bool { return false },
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				oldStream, oldOK := e.ObjectOld.(*imagev1.ImageStream)
+				newStream, newOK := e.ObjectNew.(*imagev1.ImageStream)
+				if !oldOK || !newOK {
+					return false
+				}
+
+				oldLatest := utils.CurrentImageStreamTag(oldStream, "latest")
+				newLatest := utils.CurrentImageStreamTag(newStream, "latest")
+				if newLatest.DockerImageReference == "" {
+					return false
+				}
+				if oldLatest.DockerImageReference != "" && oldLatest.Image != "" && newLatest.Image != "" {
+					return newLatest.Image != oldLatest.Image
+				}
+				return newLatest.DockerImageReference != oldLatest.DockerImageReference
+			},
+		},
+		MatchesNamespacedNamePredicate(types.NamespacedName{
+			Namespace: constants.DTKImageStreamNamespace,
+			Name:      constants.DTKImageStreamName,
+		}),
+	)
+}
+
 func NodeUpdateKernelChangedPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		UpdateFunc: func(updateEvent event.UpdateEvent) bool {
@@ -315,7 +346,17 @@ func NodeUpdateKernelChangedPredicate() predicate.Predicate {
 func (f *Filter) FindInitramfsModulesForNode(ctx context.Context, obj client.Object) []reconcile.Request {
 	logger := ctrl.LoggerFrom(ctx).WithValues("node", obj.GetName())
 	logger.Info("Listing the InitramfsModule for node")
+	return f.requestsForInitramfsModule(ctx, logger)
+}
 
+// FindInitramfsModulesForDTK returns the cluster's InitramfsModule request.
+func (f *Filter) FindInitramfsModulesForDTK(ctx context.Context, obj client.Object) []reconcile.Request {
+	logger := ctrl.LoggerFrom(ctx).WithValues("imageStream", client.ObjectKeyFromObject(obj))
+	logger.Info("Listing the InitramfsModule for Driver Toolkit")
+	return f.requestsForInitramfsModule(ctx, logger)
+}
+
+func (f *Filter) requestsForInitramfsModule(ctx context.Context, logger logr.Logger) []reconcile.Request {
 	irms := kmmv1beta1.InitramfsModuleList{}
 	if err := f.client.List(ctx, &irms); err != nil {
 		logger.Error(err, "could not list InitramfsModules")
