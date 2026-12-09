@@ -11,6 +11,7 @@ import (
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	kmmclient "github.com/rh-ecosystem-edge/kernel-module-management/internal/client"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/filter"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mic"
@@ -160,7 +161,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		Expect(err.Error()).To(ContainSubstring("label failed"))
 	})
 
-	It("handles the pool before the MachineOSConfig", func() {
+	It("handles the pool and secrets before the MachineOSConfig", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
@@ -170,7 +171,8 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
 			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil),
 			mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil),
-			mockHelper.EXPECT().handleMachineOSConfig(ctx, irm).Return(nil),
+			mockHelper.EXPECT().handleMachineOSConfigSecrets(ctx, irm).Return(mcfg.InitramfsPullSecretName, "builder-dockercfg-mco", nil),
+			mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(nil),
 		)
 
 		res, err := r.Reconcile(ctx, irm)
@@ -252,7 +254,8 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil)
 		mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil)
 		mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil)
-		mockHelper.EXPECT().handleMachineOSConfig(ctx, irm).Return(errors.New("mc failed"))
+		mockHelper.EXPECT().handleMachineOSConfigSecrets(ctx, irm).Return(mcfg.InitramfsPullSecretName, "builder-dockercfg-mco", nil)
+		mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(errors.New("mc failed"))
 
 		_, err := r.Reconcile(ctx, irm)
 
@@ -659,11 +662,14 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 
 	DescribeTable("creates or patches the MachineOSConfig", func(exists, stamped bool) {
 		irm := newIRM(nil, nil, nil)
+		expectInitramfsSecrets(clnt, ctx, irm)
+		pullSecretName, pushSecretName, err := h.handleMachineOSConfigSecrets(ctx, irm)
+		Expect(err).NotTo(HaveOccurred())
 		existing := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{
 			Name:        mcfg.InitramfsMachineOSConfigName,
 			UID:         "mosc-uid",
 			Annotations: map[string]string{"keep": "yes"},
-		}, Spec: mcfgv1.MachineOSConfigSpec{RenderedImagePushSpec: "registry.example.com/os:existing"}}
+		}, Spec: expectedInitramfsMachineOSConfigSpec("registry.example.com/os:existing")}
 		if stamped {
 			existing.Annotations[mcfg.InitramfsModuleNamespaceAnnotation] = irm.Namespace
 			existing.Annotations[mcfg.InitramfsModuleNameAnnotation] = irm.Name
@@ -686,7 +692,7 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 			expectPatch(clnt, ctx, capture)
 		}
 
-		Expect(h.handleMachineOSConfig(ctx, irm)).To(Succeed())
+		Expect(h.handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName)).To(Succeed())
 
 		if stamped {
 			Expect(actual).To(BeNil())
@@ -703,12 +709,15 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 			Expect(actual.Annotations).To(HaveKeyWithValue("keep", "yes"))
 			Expect(actual.Spec).To(Equal(existing.Spec))
 		} else {
-			Expect(actual.Spec).To(Equal(mcfgv1.MachineOSConfigSpec{}))
+			Expect(actual.Spec).To(Equal(expectedInitramfsMachineOSConfigSpec("")))
 		}
 	}, Entry("create", false, false), Entry("patch", true, false), Entry("unchanged", true, true))
 
 	DescribeTable("propagates MachineOSConfig errors", func(stage string) {
 		irm := newIRM(nil, nil, nil)
+		expectInitramfsSecrets(clnt, ctx, irm)
+		pullSecretName, pushSecretName, err := h.handleMachineOSConfigSecrets(ctx, irm)
+		Expect(err).NotTo(HaveOccurred())
 		failure := errors.New("MachineOSConfig failed")
 		if stage == "get" {
 			clnt.EXPECT().Get(ctx, client.ObjectKey{Name: mcfg.InitramfsMachineOSConfigName}, gomock.AssignableToTypeOf(&mcfgv1.MachineOSConfig{})).Return(failure)
@@ -734,7 +743,7 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 			}
 		}
 
-		Expect(h.handleMachineOSConfig(ctx, irm)).To(MatchError(failure))
+		Expect(h.handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName)).To(MatchError(failure))
 	}, Entry("get", "get"), Entry("populate", "populate"), Entry("create", "create"), Entry("patch", "patch"))
 
 })
@@ -798,12 +807,16 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 		}}
 		moscBefore := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{
 			Name: mcfg.InitramfsMachineOSConfigName, UID: "mosc-uid", Annotations: map[string]string{"keep": "yes"},
-		}, Spec: mcfgv1.MachineOSConfigSpec{RenderedImagePushSpec: "registry.example.com/os:existing"}}
+		}, Spec: expectedInitramfsMachineOSConfigSpec("registry.example.com/os:existing")}
 		if ready {
+			secretCalls := expectInitramfsSecrets(clnt, ctx, irm)
 			if exists {
 				calls = append(calls,
 					expectGetObject(clnt, ctx, poolBefore),
 					expectPatch(clnt, ctx, func(obj client.Object) { pool = obj.(*mcfgv1.MachineConfigPool).DeepCopy() }),
+				)
+				calls = append(calls, secretCalls...)
+				calls = append(calls,
 					expectGetObject(clnt, ctx, moscBefore),
 					expectPatch(clnt, ctx, func(obj client.Object) { mosc = obj.(*mcfgv1.MachineOSConfig).DeepCopy() }),
 				)
@@ -811,6 +824,9 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 				calls = append(calls,
 					expectGetNotFound(clnt, ctx, mcfg.InitramfsPoolName, &mcfgv1.MachineConfigPool{}),
 					expectCreate(clnt, ctx, func(obj client.Object) { pool = obj.(*mcfgv1.MachineConfigPool).DeepCopy() }),
+				)
+				calls = append(calls, secretCalls...)
+				calls = append(calls,
 					expectGetNotFound(clnt, ctx, mcfg.InitramfsMachineOSConfigName, &mcfgv1.MachineOSConfig{}),
 					expectCreate(clnt, ctx, func(obj client.Object) { mosc = obj.(*mcfgv1.MachineOSConfig).DeepCopy() }),
 				)
@@ -843,7 +859,7 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 				Expect(mosc.Annotations).To(HaveKeyWithValue("keep", "yes"))
 				Expect(mosc.Spec).To(Equal(moscBefore.Spec))
 			} else {
-				Expect(mosc.Spec).To(Equal(mcfgv1.MachineOSConfigSpec{}))
+				Expect(mosc.Spec).To(Equal(expectedInitramfsMachineOSConfigSpec("")))
 			}
 		} else {
 			Expect(pool).To(BeNil())
@@ -975,6 +991,16 @@ var _ = Describe("InitramfsModule Driver Toolkit events", func() {
 	})
 })
 
+func expectedInitramfsMachineOSConfigSpec(pushSpec string) mcfgv1.MachineOSConfigSpec {
+	return mcfgv1.MachineOSConfigSpec{
+		BaseImagePullSecret: &mcfgv1.ImageSecretObjectReference{Name: mcfg.InitramfsPullSecretName},
+		RenderedImagePushSecret: mcfgv1.ImageSecretObjectReference{
+			Name: constants.BuilderDockercfgPrefix + "mco",
+		},
+		RenderedImagePushSpec: mcfgv1.ImageTagFormat(pushSpec),
+	}
+}
+
 func existingInitramfsMIC() *kmmv1beta1.ModuleImagesConfig {
 	return &kmmv1beta1.ModuleImagesConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "irm-" + irmName, Namespace: irmNS},
@@ -1002,6 +1028,57 @@ func expectGetMIC(clnt *kmmclient.MockClient, ctx context.Context, src *kmmv1bet
 			return nil
 		},
 	)
+}
+
+func expectInitramfsSecrets(clnt *kmmclient.MockClient, ctx context.Context, irm *kmmv1beta1.InitramfsModule) []*gomock.Call {
+	global := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: constants.ClusterPullSecretNamespace, Name: constants.ClusterPullSecretName},
+		Data:       map[string][]byte{v1.DockerConfigJsonKey: []byte(`{"auths":{"registry.example.com":{"auth":"global"}}}`)},
+	}
+	kmod := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: irm.Namespace, Name: irm.Spec.ImageRepoSecret.Name},
+		Data:       map[string][]byte{v1.DockerConfigJsonKey: []byte(`{"auths":{"registry.example.com":{"auth":"kmod"}}}`)},
+	}
+	mcoBuilder := &v1.ServiceAccount{
+		ObjectMeta:       metav1.ObjectMeta{Namespace: mcfg.MachineConfigOperatorNS, Name: constants.OCPBuilderServiceAccountName},
+		ImagePullSecrets: []v1.LocalObjectReference{{Name: constants.BuilderDockercfgPrefix + "mco"}},
+	}
+
+	return []*gomock.Call{
+		expectGetSecret(clnt, ctx, global),
+		expectGetSecret(clnt, ctx, kmod),
+		expectGetServiceAccount(clnt, ctx, mcoBuilder),
+		expectGetNotFoundSecret(clnt, ctx, mcfg.MachineConfigOperatorNS, mcfg.InitramfsPullSecretName),
+		clnt.EXPECT().Create(ctx, gomock.AssignableToTypeOf(&v1.Secret{})).DoAndReturn(func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+			secret := obj.(*v1.Secret)
+			Expect(secret.Namespace).To(Equal(mcfg.MachineConfigOperatorNS))
+			Expect(secret.Name).To(Equal(mcfg.InitramfsPullSecretName))
+			Expect(secret.Type).To(Equal(v1.SecretTypeDockerConfigJson))
+			return nil
+		}),
+	}
+}
+
+func expectGetServiceAccount(clnt *kmmclient.MockClient, ctx context.Context, src *v1.ServiceAccount) *gomock.Call {
+	return clnt.EXPECT().Get(ctx, client.ObjectKey{Namespace: src.Namespace, Name: src.Name}, gomock.AssignableToTypeOf(&v1.ServiceAccount{})).DoAndReturn(
+		func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			src.DeepCopyInto(obj.(*v1.ServiceAccount))
+			return nil
+		},
+	)
+}
+
+func expectGetSecret(clnt *kmmclient.MockClient, ctx context.Context, src *v1.Secret) *gomock.Call {
+	return clnt.EXPECT().Get(ctx, client.ObjectKey{Namespace: src.Namespace, Name: src.Name}, gomock.AssignableToTypeOf(&v1.Secret{})).DoAndReturn(
+		func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			src.DeepCopyInto(obj.(*v1.Secret))
+			return nil
+		},
+	)
+}
+
+func expectGetNotFoundSecret(clnt *kmmclient.MockClient, ctx context.Context, namespace, name string) *gomock.Call {
+	return clnt.EXPECT().Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, gomock.AssignableToTypeOf(&v1.Secret{})).Return(notFound())
 }
 
 func expectGetObject(clnt *kmmclient.MockClient, ctx context.Context, src client.Object) *gomock.Call {

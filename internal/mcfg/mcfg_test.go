@@ -1,6 +1,8 @@
 package mcfg
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -13,9 +15,12 @@ import (
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	apioperatorv1 "github.com/openshift/api/operator/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("UpdateDisruptionPolicies", func() {
@@ -424,6 +429,58 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 
 		Expect(updateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage)).To(MatchError(ContainSubstring("4096")))
 		Expect(mosc.Spec).To(Equal(*expectedSpec))
+	})
+})
+
+var _ = Describe("initramfs pull secrets", func() {
+	It("merges docker config json and lets the kmod credentials override the cluster credentials", func() {
+		base := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "openshift-config", Name: "pull-secret"},
+			Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"registry.example.com":{"auth":"global"},"quay.io":{"auth":"quay"}}}`)},
+		}
+		override := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "modules", Name: "builder-dockercfg-abc"},
+			Data:       map[string][]byte{corev1.DockerConfigKey: []byte(`{"registry.example.com":{"auth":"kmod"},"internal.registry":{"auth":"internal"}}`)},
+		}
+
+		merged, err := MergeDockerConfigSecrets(base, override)
+
+		Expect(err).NotTo(HaveOccurred())
+		var config struct {
+			Auths map[string]map[string]string `json:"auths"`
+		}
+		Expect(json.Unmarshal(merged, &config)).To(Succeed())
+		Expect(config.Auths).To(HaveKeyWithValue("registry.example.com", map[string]string{"auth": "kmod"}))
+		Expect(config.Auths).To(HaveKeyWithValue("quay.io", map[string]string{"auth": "quay"}))
+		Expect(config.Auths).To(HaveKeyWithValue("internal.registry", map[string]string{"auth": "internal"}))
+	})
+
+	It("rejects a secret without docker configuration data", func() {
+		_, err := MergeDockerConfigSecrets(
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "modules", Name: "missing"}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "modules", Name: "override"}},
+		)
+
+		Expect(err).To(MatchError(ContainSubstring("modules/missing")))
+	})
+
+	It("uses the namespace builder credential when no image repository secret is set", func() {
+		irm := &kmmv1beta1.InitramfsModule{ObjectMeta: metav1.ObjectMeta{Name: "nic", Namespace: "modules"}}
+		builderName := constants.BuilderDockercfgPrefix + "abc"
+		builder := &corev1.ServiceAccount{
+			ObjectMeta:       metav1.ObjectMeta{Namespace: irm.Namespace, Name: constants.OCPBuilderServiceAccountName},
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: builderName}},
+		}
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: irm.Namespace, Name: builderName},
+			Data:       map[string][]byte{corev1.DockerConfigKey: []byte(`{"registry.example.com":{"auth":"builder"}}`)},
+		}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(builder, secret).Build()
+
+		got, err := KmodPullSecret(context.Background(), clnt, irm)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Name).To(Equal(builderName))
 	})
 })
 
