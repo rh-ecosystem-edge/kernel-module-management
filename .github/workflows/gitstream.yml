@@ -10,11 +10,6 @@ jobs:
   gitstream:
     name: Run GitStream
     runs-on: ubuntu-latest
-    env:
-      GO_RELEASE: go1.25.8.linux-amd64.tar.gz
-
-    container:
-      image: quay.io/edge-infrastructure/gitstream:latest
 
     permissions:
       actions: write
@@ -23,12 +18,6 @@ jobs:
       pull-requests: write
 
     steps:
-      # gcompat: glibc compatibility layer on alpine for Go
-      # git: to check out the repos
-      # tar: to save and restore /usr/local/go to / from the GitHub cache (need GNU)
-      - name: Install dependencies
-        run: apk add gcompat git tar
-
       - uses: actions/checkout@v3
         with:
           fetch-depth: 0
@@ -40,21 +29,25 @@ jobs:
           ref: main
           path: _gitstream_downstream
 
-      - name: Cache the Go archive
-        id: cache-go
-        uses: actions/cache@v3
+      - name: Checkout gitstream
+        uses: actions/checkout@v3
         with:
-          path: /usr/local/go
-          key: ${{ env.GO_RELEASE }}
+          repository: rh-ecosystem-edge/gitstream
+          ref: main
+          path: _gitstream
 
-      - name: Download and install Go
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.8'
+
+      - name: Build gitstream
+        working-directory: _gitstream
         run: |
-          rm -rf /usr/local/go
-          wget -O- https://go.dev/dl/${GO_RELEASE} | tar -C /usr/local -xz
-        if: steps.cache-go.outputs.cache-hit != 'true'
-
-      - name: Add Go to PATH
-        run: echo "PATH=/usr/local/go/bin:${PATH}" >> $GITHUB_ENV
+          mkdir -p "${RUNNER_TEMP}/bin"
+          CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/gitstream" .
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/bin/gitstream" --version
 
       - name: Bring upstream commits
         run: gitstream sync
