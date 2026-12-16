@@ -47,6 +47,7 @@ import (
 const maxCombinedLength = 41
 
 type ModuleValidator struct {
+	namespaceAllowlist
 	client     client.Client
 	logger     logr.Logger
 	ocpVersion *version.OCPVersion
@@ -56,7 +57,9 @@ func NewModuleValidator(logger logr.Logger, ocpVersion *version.OCPVersion, clnt
 	return &ModuleValidator{client: clnt, logger: logger, ocpVersion: ocpVersion}
 }
 
-func (m *ModuleValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
+func (m *ModuleValidator) SetupWebhookWithManager(mgr ctrl.Manager, configMap types.NamespacedName) error {
+	m.namespaceAllowlist = newNamespaceAllowlist(mgr, configMap)
+
 	// controller-runtime will set the path to `validate-<group>-<version>-<resource> so we
 	// need to make sure it is set correctly in the +kubebuilder annotation below.
 	return ctrl.NewWebhookManagedBy(mgr).
@@ -75,6 +78,10 @@ func (m *ModuleValidator) ValidateCreate(ctx context.Context, obj runtime.Object
 	}
 
 	m.logger.Info("Validating Module creation", "name", mod.Name, "namespace", mod.Namespace)
+
+	if err := m.validateNamespace(ctx, mod.Namespace); err != nil {
+		return nil, err
+	}
 
 	warnings, err := validateModule(mod, m.ocpVersion)
 	if err != nil {
@@ -99,6 +106,10 @@ func (m *ModuleValidator) ValidateUpdate(ctx context.Context, oldObj, newObj run
 	}
 
 	m.logger.Info("Validating Module update", "name", oldMod.Name, "namespace", oldMod.Namespace)
+
+	if err := m.validateNamespace(ctx, newMod.Namespace); err != nil {
+		return nil, err
+	}
 
 	if oldObj != nil && oldMod.Spec.ModuleLoader != nil && newMod.Spec.ModuleLoader != nil {
 		if (oldMod.Spec.ModuleLoader.Container.Version == "" && newMod.Spec.ModuleLoader.Container.Version != "") ||

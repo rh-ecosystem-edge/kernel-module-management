@@ -2,10 +2,11 @@ package config
 
 import (
 	"bytes"
-	context "context"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -13,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -52,6 +54,7 @@ type Metrics struct {
 }
 
 type Config struct {
+	AllowedNamespaces      []string       `yaml:"allowedNamespaces,omitempty"`
 	HealthProbeBindAddress string         `yaml:"healthProbeBindAddress"`
 	Job                    Job            `yaml:"job"`
 	LeaderElection         LeaderElection `yaml:"leaderElection"`
@@ -73,6 +76,23 @@ func NewConfigGetter(logger logr.Logger) ConfigGetter {
 		configHelper: newConfigHelper(),
 		logger:       logger,
 	}
+}
+
+// ReadAllowedNamespaces reads the current override. A missing ConfigMap leaves all namespaces allowed.
+func ReadAllowedNamespaces(ctx context.Context, reader client.Reader, key types.NamespacedName) ([]string, error) {
+	var cm corev1.ConfigMap
+	if err := reader.Get(ctx, key, &cm); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get ConfigMap %s: %w", key, err)
+	}
+
+	var cfg Config
+	if err := newConfigHelper().overrideConfigFromCM(&cm, &cfg); err != nil {
+		return nil, fmt.Errorf("parse ConfigMap %s: %w", key, err)
+	}
+	return cfg.AllowedNamespaces, nil
 }
 
 func (cg *configGetter) GetConfig(ctx context.Context,
@@ -184,6 +204,11 @@ func (ch *configHelper) decodeStrictYAMLIntoConfig(yamlData []byte, config *Conf
 
 	if err := decoder.Decode(config); err != nil {
 		return fmt.Errorf("error unmarshaling YAML: %v", err)
+	}
+	for _, name := range config.AllowedNamespaces {
+		if problems := apivalidation.ValidateNamespaceName(name, false); len(problems) > 0 {
+			return fmt.Errorf("invalid namespace %q in allowedNamespaces: %s", name, strings.Join(problems, ", "))
+		}
 	}
 
 	return nil
