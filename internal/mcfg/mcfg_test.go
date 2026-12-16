@@ -250,7 +250,7 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 	})
 
 	It("uses the complete kmod image and the MCO RHCOS final stage", func() {
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(content).To(HavePrefix("FROM " + initramfsTestImage + " AS kmod\nFROM configs AS final\n"))
 		Expect(content).To(ContainSubstring(`COPY --from=kmod ["/opt/lib/modules/","/tmp/kmm/modules/"]`))
@@ -260,7 +260,7 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 	It("stages modules and optional firmware from custom image paths", func() {
 		irm.Spec.DirName = "/usr/local/kmod drivers/"
 		irm.Spec.FirmwarePath = "/opt/firmware/"
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(content).To(ContainSubstring(`COPY --from=kmod ["/usr/local/kmod drivers/lib/modules/","/tmp/kmm/modules/"]`))
 		Expect(content).To(ContainSubstring(`COPY --from=kmod ["/opt/firmware/","/tmp/kmm/firmware/"]`))
@@ -269,7 +269,7 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 	DescribeTable("renders the full source image and its kernel version",
 		func(base, image string) {
 			irm.Spec.ContainerImage = base
-			content, err := generateInitramfsContainerfile(irm, image)
+			content, err := generateInitramfsContainerfile(irm, image, initramfsTestKernel)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(content).To(HavePrefix("FROM " + image + " AS kmod\n"))
 			Expect(content).To(ContainSubstring("kv='" + initramfsTestKernel + "'"))
@@ -279,17 +279,17 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 
 	It("renders the same Containerfile for either order of module names", func() {
 		irm.Spec.ModuleNames = []string{"z_mod", "a_mod"}
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		irm.Spec.ModuleNames = []string{"a_mod", "z_mod"}
-		again, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		again, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(again).To(Equal(content))
 	})
 
 	It("renders the requested module names for add_drivers", func() {
 		irm.Spec.ModuleNames = []string{"simple-kmod", "extra_driver"}
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(content).To(ContainSubstring(`printf '%s\n' 'extra_driver' 'simple_kmod' > /tmp/kmm/names`))
 		Expect(content).To(ContainSubstring("add_drivers"))
@@ -298,7 +298,7 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 	})
 
 	It("rebuilds initramfs for the extracted kernel and ends with an OSTree commit", func() {
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(content).To(ContainSubstring("dracut --force --no-hostonly --kver \"$kv\""))
 		Expect(strings.TrimSpace(content)).To(HaveSuffix("ostree container commit"))
@@ -307,20 +307,24 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 
 	It("accepts 4096 characters and rejects content exceeding that API limit", func() {
 		irm.Spec.DirName = "/a"
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		irm.Spec.DirName += strings.Repeat("a", 4096-utf8.RuneCountInString(content))
-		content, err = generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err = generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(utf8.RuneCountInString(content)).To(Equal(4096))
 		irm.Spec.DirName += "a"
-		content, err = generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err = generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).To(MatchError(ContainSubstring("4096")))
 		Expect(content).To(BeEmpty())
 	})
 })
 
 var _ = Describe("initramfs pool and MachineOSConfig", func() {
+	const (
+		pullSecretName = "base-pull-secret"
+		pushSecretName = "rendered-push-secret"
+	)
 	var (
 		mcfgAPI MCFG
 		irm     *kmmv1beta1.InitramfsModule
@@ -380,10 +384,12 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		Expect(pool.Spec.NodeSelector.MatchLabels).To(Equal(irm.Spec.Selector))
 	})
 
-	It("stamps the MachineOSConfig and sets the rendered Containerfile", func() {
+	It("stamps the MachineOSConfig and sets the Containerfile and secret references", func() {
 		mosc := &mcfgv1.MachineOSConfig{}
+		image := initramfsTestImage + "-rt"
+		kernelVersion := initramfsTestKernel + "+rt"
 
-		Expect(updateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage)).To(Succeed())
+		Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, image, kernelVersion, pullSecretName, pushSecretName)).To(Succeed())
 
 		Expect(mosc.Annotations).To(Equal(map[string]string{
 			InitramfsModuleNamespaceAnnotation: irm.Namespace,
@@ -391,8 +397,10 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		}))
 		Expect(mosc.Spec.Containerfile).To(HaveLen(1))
 		Expect(mosc.Spec.Containerfile[0].ContainerfileArch).To(Equal(mcfgv1.NoArch))
-		Expect(mosc.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + initramfsTestImage + " AS kmod\n"))
-		Expect(mosc.Spec.Containerfile[0].Content).To(ContainSubstring("kv='" + initramfsTestKernel + "'"))
+		Expect(mosc.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + image + " AS kmod\n"))
+		Expect(mosc.Spec.Containerfile[0].Content).To(ContainSubstring("kv='" + kernelVersion + "'"))
+		Expect(mosc.Spec.BaseImagePullSecret).To(Equal(&mcfgv1.ImageSecretObjectReference{Name: pullSecretName}))
+		Expect(mosc.Spec.RenderedImagePushSecret).To(Equal(mcfgv1.ImageSecretObjectReference{Name: pushSecretName}))
 	})
 
 	It("replaces the Containerfile and preserves other MachineOSConfig fields on repeated updates", func() {
@@ -402,33 +410,44 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 				Annotations: map[string]string{"keep": "yes"},
 			},
 			Spec: mcfgv1.MachineOSConfigSpec{
-				MachineConfigPool:     mcfgv1.MachineConfigPoolReference{Name: InitramfsPoolName},
-				RenderedImagePushSpec: "registry.example.com/os:existing",
-				Containerfile:         []mcfgv1.MachineOSContainerfile{{Content: "FROM configs AS final"}},
+				MachineConfigPool:       mcfgv1.MachineConfigPoolReference{Name: InitramfsPoolName},
+				RenderedImagePushSpec:   "registry.example.com/os:existing",
+				Containerfile:           []mcfgv1.MachineOSContainerfile{{Content: "FROM configs AS final"}},
+				BaseImagePullSecret:     &mcfgv1.ImageSecretObjectReference{Name: "previous-pull-secret"},
+				RenderedImagePushSecret: mcfgv1.ImageSecretObjectReference{Name: "previous-push-secret"},
 			},
 		}
 		expected := mosc.DeepCopy()
 		expected.Annotations[InitramfsModuleNamespaceAnnotation] = irm.Namespace
 		expected.Annotations[InitramfsModuleNameAnnotation] = irm.Name
-		content, err := generateInitramfsContainerfile(irm, initramfsTestImage)
+		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		expected.Spec.Containerfile = []mcfgv1.MachineOSContainerfile{{ContainerfileArch: mcfgv1.NoArch, Content: content}}
+		expected.Spec.BaseImagePullSecret = &mcfgv1.ImageSecretObjectReference{Name: pullSecretName}
+		expected.Spec.RenderedImagePushSecret = mcfgv1.ImageSecretObjectReference{Name: pushSecretName}
 
-		Expect(updateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage)).To(Succeed())
+		Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage, initramfsTestKernel, pullSecretName, pushSecretName)).To(Succeed())
 		Expect(mosc).To(Equal(expected))
-		Expect(updateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage)).To(Succeed())
+		Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage, initramfsTestKernel, pullSecretName, pushSecretName)).To(Succeed())
 		Expect(mosc).To(Equal(expected))
 	})
 
-	It("returns the rendering error and retains the existing Containerfile", func() {
+	It("returns the rendering error without modifying the MachineOSConfig", func() {
 		irm.Spec.DirName = "/" + strings.Repeat("a", 4096)
-		mosc := &mcfgv1.MachineOSConfig{Spec: mcfgv1.MachineOSConfigSpec{
-			Containerfile: []mcfgv1.MachineOSContainerfile{{ContainerfileArch: mcfgv1.NoArch, Content: "FROM configs AS final"}},
-		}}
-		expectedSpec := mosc.Spec.DeepCopy()
+		mosc := &mcfgv1.MachineOSConfig{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+				InitramfsModuleNameAnnotation: "previous-module",
+			}},
+			Spec: mcfgv1.MachineOSConfigSpec{
+				Containerfile:           []mcfgv1.MachineOSContainerfile{{ContainerfileArch: mcfgv1.NoArch, Content: "FROM configs AS final"}},
+				BaseImagePullSecret:     &mcfgv1.ImageSecretObjectReference{Name: "previous-pull-secret"},
+				RenderedImagePushSecret: mcfgv1.ImageSecretObjectReference{Name: "previous-push-secret"},
+			},
+		}
+		expected := mosc.DeepCopy()
 
-		Expect(updateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage)).To(MatchError(ContainSubstring("4096")))
-		Expect(mosc.Spec).To(Equal(*expectedSpec))
+		Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage, initramfsTestKernel, pullSecretName, pushSecretName)).To(MatchError(ContainSubstring("4096")))
+		Expect(mosc).To(Equal(expected))
 	})
 })
 

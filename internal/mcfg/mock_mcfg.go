@@ -81,17 +81,17 @@ func (mr *MockMCFGMockRecorder) UpdateDisruptionPolicies(mc, bmc any) *gomock.Ca
 }
 
 // UpdateInitramfsMachineOSConfig mocks base method.
-func (m *MockMCFG) UpdateInitramfsMachineOSConfig(mosc *v1.MachineOSConfig, irm *v1beta1.InitramfsModule) error {
+func (m *MockMCFG) UpdateInitramfsMachineOSConfig(mosc *v1.MachineOSConfig, irm *v1beta1.InitramfsModule, kernelModuleImage, kernelVersion, pullSecretName, pushSecretName string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateInitramfsMachineOSConfig", mosc, irm)
+	ret := m.ctrl.Call(m, "UpdateInitramfsMachineOSConfig", mosc, irm, kernelModuleImage, kernelVersion, pullSecretName, pushSecretName)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdateInitramfsMachineOSConfig indicates an expected call of UpdateInitramfsMachineOSConfig.
-func (mr *MockMCFGMockRecorder) UpdateInitramfsMachineOSConfig(mosc, irm any) *gomock.Call {
+func (mr *MockMCFGMockRecorder) UpdateInitramfsMachineOSConfig(mosc, irm, kernelModuleImage, kernelVersion, pullSecretName, pushSecretName any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateInitramfsMachineOSConfig", reflect.TypeOf((*MockMCFG)(nil).UpdateInitramfsMachineOSConfig), mosc, irm)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateInitramfsMachineOSConfig", reflect.TypeOf((*MockMCFG)(nil).UpdateInitramfsMachineOSConfig), mosc, irm, kernelModuleImage, kernelVersion, pullSecretName, pushSecretName)
 }
 
 // UpdateInitramfsPool mocks base method.

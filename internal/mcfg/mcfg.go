@@ -166,7 +166,11 @@ type MCFG interface {
 	GenerateIgnition(kernelModuleImage, kernelModuleName, firmwareFilesPath, workerImage, servicePrefix string,
 		inTreeModulesToRemove []string) ([]byte, string, error)
 	UpdateInitramfsPool(pool *mcfgv1.MachineConfigPool, irm *kmmv1beta1.InitramfsModule)
-	UpdateInitramfsMachineOSConfig(mosc *mcfgv1.MachineOSConfig, irm *kmmv1beta1.InitramfsModule) error
+	UpdateInitramfsMachineOSConfig(
+		mosc *mcfgv1.MachineOSConfig,
+		irm *kmmv1beta1.InitramfsModule,
+		kernelModuleImage, kernelVersion, pullSecretName, pushSecretName string,
+	) error
 }
 
 type mcfgImpl struct {
@@ -332,24 +336,22 @@ func initramfsPoolNodeSelector(irm *kmmv1beta1.InitramfsModule) map[string]strin
 	return irm.Spec.Selector
 }
 
-func (m *mcfgImpl) UpdateInitramfsMachineOSConfig(mosc *mcfgv1.MachineOSConfig, irm *kmmv1beta1.InitramfsModule) error {
-	// The reconciler will supply the kernel-specific image when it resolves the target kernel.
-	return updateInitramfsMachineOSConfig(mosc, irm, "")
-}
-
-func updateInitramfsMachineOSConfig(mosc *mcfgv1.MachineOSConfig, irm *kmmv1beta1.InitramfsModule, kernelModuleImage string) error {
-	setInitramfsStamp(mosc, irm)
-	if kernelModuleImage == "" {
-		return nil
-	}
-	content, err := generateInitramfsContainerfile(irm, kernelModuleImage)
+func (m *mcfgImpl) UpdateInitramfsMachineOSConfig(
+	mosc *mcfgv1.MachineOSConfig,
+	irm *kmmv1beta1.InitramfsModule,
+	kernelModuleImage, kernelVersion, pullSecretName, pushSecretName string,
+) error {
+	content, err := generateInitramfsContainerfile(irm, kernelModuleImage, kernelVersion)
 	if err != nil {
 		return err
 	}
+	setInitramfsStamp(mosc, irm)
 	mosc.Spec.Containerfile = []mcfgv1.MachineOSContainerfile{{
 		ContainerfileArch: mcfgv1.NoArch,
 		Content:           content,
 	}}
+	mosc.Spec.BaseImagePullSecret = &mcfgv1.ImageSecretObjectReference{Name: pullSecretName}
+	mosc.Spec.RenderedImagePushSecret = mcfgv1.ImageSecretObjectReference{Name: pushSecretName}
 	return nil
 }
 
@@ -361,11 +363,8 @@ type initramfsContainerfileData struct {
 	ModuleNames      []string
 }
 
-// generateInitramfsContainerfile renders build instructions from an admitted InitramfsModule.
-// The kmod image must extend irm.Spec.ContainerImage with "-<kernelVersion>".
-func generateInitramfsContainerfile(irm *kmmv1beta1.InitramfsModule, kernelModuleImage string) (string, error) {
-	kernelVersion := strings.TrimPrefix(kernelModuleImage, irm.Spec.ContainerImage+"-")
-
+// The original kernel version can differ from the tag suffix after normalization.
+func generateInitramfsContainerfile(irm *kmmv1beta1.InitramfsModule, kernelModuleImage, kernelVersion string) (string, error) {
 	dirName := irm.Spec.DirName
 	if dirName == "" {
 		dirName = "/opt"

@@ -140,7 +140,7 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 	if err != nil {
 		return res, err
 	}
-	if err = r.helper.handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName); err != nil {
+	if err = r.helper.handleMachineOSConfig(ctx, irm, kernel, pullSecretName, pushSecretName); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -157,7 +157,7 @@ type initramfsModuleReconcilerHelper interface {
 	finalize(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
 	handleMachineConfigPool(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
 	handleMachineOSConfigSecrets(ctx context.Context, irm *kmmv1beta1.InitramfsModule) (string, string, error)
-	handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule, pullSecretName, pushSecretName string) error
+	handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion, pullSecretName, pushSecretName string) error
 }
 
 type initramfsModuleReconcilerHelperImpl struct {
@@ -315,15 +315,11 @@ func (h *initramfsModuleReconcilerHelperImpl) handleMachineConfigPool(ctx contex
 	return err
 }
 
-func (h *initramfsModuleReconcilerHelperImpl) handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule, pullSecretName, pushSecretName string) error {
+func (h *initramfsModuleReconcilerHelperImpl) handleMachineOSConfig(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion, pullSecretName, pushSecretName string) error {
 	mosc := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{Name: mcfg.InitramfsMachineOSConfigName}}
+	image := initramfsImageName(irm, kernelVersion)
 	_, err := controllerutil.CreateOrPatch(ctx, h.client, mosc, func() error {
-		if err := h.mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm); err != nil {
-			return err
-		}
-		mosc.Spec.BaseImagePullSecret = &mcfgv1.ImageSecretObjectReference{Name: pullSecretName}
-		mosc.Spec.RenderedImagePushSecret = mcfgv1.ImageSecretObjectReference{Name: pushSecretName}
-		return nil
+		return h.mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, image, kernelVersion, pullSecretName, pushSecretName)
 	})
 	return err
 }

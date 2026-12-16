@@ -83,17 +83,17 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineConfigPo
 }
 
 // handleMachineOSConfig mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) handleMachineOSConfig(ctx context.Context, irm *v1beta1.InitramfsModule, pullSecretName, pushSecretName string) error {
+func (m *MockinitramfsModuleReconcilerHelper) handleMachineOSConfig(ctx context.Context, irm *v1beta1.InitramfsModule, kernelVersion, pullSecretName, pushSecretName string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "handleMachineOSConfig", ctx, irm, pullSecretName, pushSecretName)
+	ret := m.ctrl.Call(m, "handleMachineOSConfig", ctx, irm, kernelVersion, pullSecretName, pushSecretName)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // handleMachineOSConfig indicates an expected call of handleMachineOSConfig.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName any) *gomock.Call {
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineOSConfig(ctx, irm, kernelVersion, pullSecretName, pushSecretName any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMachineOSConfig", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMachineOSConfig), ctx, irm, pullSecretName, pushSecretName)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMachineOSConfig", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMachineOSConfig), ctx, irm, kernelVersion, pullSecretName, pushSecretName)
 }
 
 // handleMachineOSConfigSecrets mocks base method.
