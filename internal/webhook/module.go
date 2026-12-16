@@ -30,6 +30,7 @@ import (
 	"github.com/go-logr/logr"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -39,6 +40,7 @@ import (
 const maxCombinedLength = 40
 
 type ModuleValidator struct {
+	namespaceAllowlist
 	logger logr.Logger
 }
 
@@ -46,7 +48,9 @@ func NewModuleValidator(logger logr.Logger) *ModuleValidator {
 	return &ModuleValidator{logger: logger}
 }
 
-func (m *ModuleValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
+func (m *ModuleValidator) SetupWebhookWithManager(mgr ctrl.Manager, configMap types.NamespacedName) error {
+	m.namespaceAllowlist = newNamespaceAllowlist(mgr, configMap)
+
 	// controller-runtime will set the path to `validate-<group>-<version>-<resource> so we
 	// need to make sure it is set correctly in the +kubebuilder annotation below.
 	return ctrl.NewWebhookManagedBy(mgr).
@@ -66,6 +70,10 @@ func (m *ModuleValidator) ValidateCreate(ctx context.Context, obj runtime.Object
 
 	m.logger.Info("Validating Module creation", "name", mod.Name, "namespace", mod.Namespace)
 
+	if err := m.validateNamespace(ctx, mod.Namespace); err != nil {
+		return nil, err
+	}
+
 	return validateModule(mod)
 }
 
@@ -82,6 +90,10 @@ func (m *ModuleValidator) ValidateUpdate(ctx context.Context, oldObj, newObj run
 	}
 
 	m.logger.Info("Validating Module update", "name", oldMod.Name, "namespace", oldMod.Namespace)
+
+	if err := m.validateNamespace(ctx, newMod.Namespace); err != nil {
+		return nil, err
+	}
 
 	if oldObj != nil && oldMod.Spec.ModuleLoader != nil && newMod.Spec.ModuleLoader != nil {
 		if (oldMod.Spec.ModuleLoader.Container.Version == "" && newMod.Spec.ModuleLoader.Container.Version != "") ||
