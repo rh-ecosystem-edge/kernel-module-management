@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -161,7 +162,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		Expect(err.Error()).To(ContainSubstring("label failed"))
 	})
 
-	It("handles the pool and secrets before the MachineOSConfig", func() {
+	It("passes the target kernel and secret names to MachineOSConfig after the pool update", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
@@ -172,7 +173,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil),
 			mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil),
 			mockHelper.EXPECT().handleMachineOSConfigSecrets(ctx, irm).Return(mcfg.InitramfsPullSecretName, "builder-dockercfg-mco", nil),
-			mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(nil),
+			mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, targetKernel, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(nil),
 		)
 
 		res, err := r.Reconcile(ctx, irm)
@@ -255,7 +256,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil)
 		mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil)
 		mockHelper.EXPECT().handleMachineOSConfigSecrets(ctx, irm).Return(mcfg.InitramfsPullSecretName, "builder-dockercfg-mco", nil)
-		mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(errors.New("mc failed"))
+		mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, targetKernel, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(errors.New("mc failed"))
 
 		_, err := r.Reconcile(ctx, irm)
 
@@ -660,7 +661,10 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 		Expect(h.handleMachineConfigPool(ctx, irm)).To(MatchError(failure))
 	}, Entry("get", false), Entry("create", true))
 
-	DescribeTable("creates or patches the MachineOSConfig", func(exists, stamped bool) {
+	DescribeTable("creates or patches the MachineOSConfig", func(exists, rendered, secretsConfigured bool) {
+		const kernelVersion = "6.2.0"
+		const kernelImage = imageRepo + "-6.2.0"
+		mcfgAPI := mcfg.NewMCFG("")
 		irm := newIRM(nil, nil, nil)
 		expectInitramfsSecrets(clnt, ctx, irm)
 		pullSecretName, pushSecretName, err := h.handleMachineOSConfigSecrets(ctx, irm)
@@ -670,31 +674,32 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 			UID:         "mosc-uid",
 			Annotations: map[string]string{"keep": "yes"},
 		}, Spec: expectedInitramfsMachineOSConfigSpec("registry.example.com/os:existing")}
-		if stamped {
-			existing.Annotations[mcfg.InitramfsModuleNamespaceAnnotation] = irm.Namespace
-			existing.Annotations[mcfg.InitramfsModuleNameAnnotation] = irm.Name
+		if rendered {
+			Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(existing, irm, kernelImage, kernelVersion, pullSecretName, pushSecretName)).To(Succeed())
 		}
+		if !secretsConfigured {
+			existing.Spec.BaseImagePullSecret = nil
+			existing.Spec.RenderedImagePushSecret = mcfgv1.ImageSecretObjectReference{}
+		}
+		unchanged := exists && rendered && secretsConfigured
 		var actual *mcfgv1.MachineOSConfig
 		if exists {
 			expectGetObject(clnt, ctx, existing)
 		} else {
 			expectGetNotFound(clnt, ctx, mcfg.InitramfsMachineOSConfigName, &mcfgv1.MachineOSConfig{})
 		}
-		mockMCFG.EXPECT().UpdateInitramfsMachineOSConfig(gomock.Any(), irm).DoAndReturn(
-			func(mosc *mcfgv1.MachineOSConfig, irm *kmmv1beta1.InitramfsModule) error {
-				return mcfg.NewMCFG("").UpdateInitramfsMachineOSConfig(mosc, irm)
-			},
-		)
+		mockMCFG.EXPECT().UpdateInitramfsMachineOSConfig(gomock.Any(), irm, kernelImage, kernelVersion, pullSecretName, pushSecretName).
+			DoAndReturn(mcfgAPI.UpdateInitramfsMachineOSConfig)
 		capture := func(obj client.Object) { actual = obj.(*mcfgv1.MachineOSConfig).DeepCopy() }
 		if !exists {
 			expectCreate(clnt, ctx, capture)
-		} else if !stamped {
+		} else if !unchanged {
 			expectPatch(clnt, ctx, capture)
 		}
 
-		Expect(h.handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName)).To(Succeed())
+		Expect(h.handleMachineOSConfig(ctx, irm, kernelVersion, pullSecretName, pushSecretName)).To(Succeed())
 
-		if stamped {
+		if unchanged {
 			Expect(actual).To(BeNil())
 			return
 		}
@@ -704,16 +709,27 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 		Expect(actual.OwnerReferences).To(BeEmpty())
 		Expect(actual.Annotations).To(HaveKeyWithValue(mcfg.InitramfsModuleNamespaceAnnotation, irm.Namespace))
 		Expect(actual.Annotations).To(HaveKeyWithValue(mcfg.InitramfsModuleNameAnnotation, irm.Name))
+		Expect(actual.Spec.Containerfile).To(HaveLen(1))
+		Expect(actual.Spec.Containerfile[0].ContainerfileArch).To(Equal(mcfgv1.NoArch))
+		Expect(actual.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + kernelImage + " AS kmod\n"))
+		expectedSpec := expectedInitramfsMachineOSConfigSpec("")
 		if exists {
 			Expect(actual.UID).To(Equal(existing.UID))
 			Expect(actual.Annotations).To(HaveKeyWithValue("keep", "yes"))
-			Expect(actual.Spec).To(Equal(existing.Spec))
-		} else {
-			Expect(actual.Spec).To(Equal(expectedInitramfsMachineOSConfigSpec("")))
+			expectedSpec.RenderedImagePushSpec = existing.Spec.RenderedImagePushSpec
 		}
-	}, Entry("create", false, false), Entry("patch", true, false), Entry("unchanged", true, true))
+		actualSpec := actual.Spec
+		actualSpec.Containerfile = nil
+		Expect(actualSpec).To(Equal(expectedSpec))
+	},
+		Entry("create", false, false, false),
+		Entry("patch", true, false, true),
+		Entry("patch missing secret references", true, true, false),
+		Entry("unchanged", true, true, true),
+	)
 
 	DescribeTable("propagates MachineOSConfig errors", func(stage string) {
+		const kernelVersion = "6.2.0"
 		irm := newIRM(nil, nil, nil)
 		expectInitramfsSecrets(clnt, ctx, irm)
 		pullSecretName, pushSecretName, err := h.handleMachineOSConfigSecrets(ctx, irm)
@@ -727,8 +743,10 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 			} else {
 				expectGetNotFound(clnt, ctx, mcfg.InitramfsMachineOSConfigName, &mcfgv1.MachineOSConfig{})
 			}
-			mockMCFG.EXPECT().UpdateInitramfsMachineOSConfig(gomock.Any(), irm).DoAndReturn(
-				func(mosc *mcfgv1.MachineOSConfig, _ *kmmv1beta1.InitramfsModule) error {
+			mockMCFG.EXPECT().UpdateInitramfsMachineOSConfig(
+				gomock.Any(), irm, imageRepo+"-6.2.0", kernelVersion, pullSecretName, pushSecretName,
+			).DoAndReturn(
+				func(mosc *mcfgv1.MachineOSConfig, _ *kmmv1beta1.InitramfsModule, _, _, _, _ string) error {
 					if stage == "populate" {
 						return failure
 					}
@@ -743,13 +761,33 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 			}
 		}
 
-		Expect(h.handleMachineOSConfig(ctx, irm, pullSecretName, pushSecretName)).To(MatchError(failure))
+		Expect(h.handleMachineOSConfig(ctx, irm, kernelVersion, pullSecretName, pushSecretName)).To(MatchError(failure))
 	}, Entry("get", "get"), Entry("populate", "populate"), Entry("create", "create"), Entry("patch", "patch"))
+
+	It("leaves the previous MachineOSConfig in place when rendering fails", func() {
+		irm := newIRM(nil, nil, nil)
+		irm.Spec.DirName = "/" + strings.Repeat("a", 4096)
+		existing := &mcfgv1.MachineOSConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: mcfg.InitramfsMachineOSConfigName},
+			Spec: mcfgv1.MachineOSConfigSpec{Containerfile: []mcfgv1.MachineOSContainerfile{{
+				ContainerfileArch: mcfgv1.NoArch,
+				Content:           "FROM " + imageRepo + "-6.1.0 AS kmod\n",
+			}}},
+		}
+		expectGetObject(clnt, ctx, existing)
+		helper := newInitramfsModuleReconcilerHelper(clnt, nil, nil, mcfg.NewMCFG(""), nil)
+
+		Expect(helper.handleMachineOSConfig(ctx, irm, "6.2.0", mcfg.InitramfsPullSecretName, "builder-dockercfg-mco")).To(MatchError(ContainSubstring("4096")))
+	})
 
 })
 
 var _ = Describe("InitramfsModuleReconciler resource integration", func() {
-	const osVersion = "411.86.202210072320-0"
+	const (
+		osVersion    = "411.86.202210072320-0"
+		targetKernel = "6.2.0+debug"
+		targetImage  = imageRepo + "-6.2.0-debug"
+	)
 	dtkKey := client.ObjectKey{Namespace: "openshift", Name: "driver-toolkit"}
 	var (
 		ctx      context.Context
@@ -767,21 +805,20 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 		mockMIC = mic.NewMockMIC(ctrl)
 		mockNode = node.NewMockNode(ctrl)
 		mapping := syncronizedmap.NewKernelOsDtkMapping()
-		mapping.SetNodeInfo("6.1.0", osVersion)
+		mapping.SetNodeInfo(targetKernel, osVersion)
 		r = NewInitramfsModuleReconciler(clnt, mockMIC, mockNode, mcfg.NewMCFG(""), nil, mapping)
 	})
 
-	DescribeTable("creates or patches KMM resources only when images are ready", func(ready, exists bool) {
+	DescribeTable("creates or patches KMM resources only when the DTK-selected image is ready", func(ready, exists bool) {
 		selector := map[string]string{"kmm-test": "initramfs"}
 		irm := newIRM(selector, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		var pool *mcfgv1.MachineConfigPool
 		var mosc *mcfgv1.MachineOSConfig
-		targetImage := imageSpec("6.1.0", nil, nil, irm)
 		micObj := existingInitramfsMIC()
-		var imageState kmmv1beta1.ImageState
+		micAPI := mic.New(clnt, nil)
 		if ready {
-			imageState = kmmv1beta1.ImageExists
+			micAPI.SetImageStatus(micObj, targetImage, kmmv1beta1.ImageExists)
 		}
 		calls := []*gomock.Call{
 			clnt.EXPECT().Get(ctx, dtkKey, gomock.AssignableToTypeOf(&imagev1.ImageStream{})).DoAndReturn(
@@ -796,11 +833,11 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 			mockNode.EXPECT().GetAllNodesBySelector(ctx, selector).Return(nodes, nil),
 			mockMIC.EXPECT().CreateOrPatch(
 				ctx, "irm-"+irmName, irmNS,
-				[]kmmv1beta1.ModuleImageSpec{imageSpec("6.1.0", nil, nil, irm)},
+				[]kmmv1beta1.ModuleImageSpec{{Image: targetImage, KernelVersion: targetKernel, DirName: irm.Spec.DirName}},
 				irm.Spec.ImageRepoSecret, v1.PullPolicy(""), true, nil, nil, irm,
 			).Return(nil),
 			expectGetMIC(clnt, ctx, micObj),
-			mockMIC.EXPECT().GetImageState(micObj, targetImage.Image).Return(imageState),
+			mockMIC.EXPECT().GetImageState(micObj, targetImage).DoAndReturn(micAPI.GetImageState),
 		}
 		poolBefore := &mcfgv1.MachineConfigPool{ObjectMeta: metav1.ObjectMeta{
 			Name: mcfg.InitramfsPoolName, UID: "pool-uid", Annotations: map[string]string{"keep": "yes"},
@@ -808,6 +845,10 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 		moscBefore := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{
 			Name: mcfg.InitramfsMachineOSConfigName, UID: "mosc-uid", Annotations: map[string]string{"keep": "yes"},
 		}, Spec: expectedInitramfsMachineOSConfigSpec("registry.example.com/os:existing")}
+		moscBefore.Spec.Containerfile = []mcfgv1.MachineOSContainerfile{{
+			ContainerfileArch: mcfgv1.NoArch,
+			Content:           "FROM " + imageRepo + "-6.1.0 AS kmod\n",
+		}}
 		if ready {
 			secretCalls := expectInitramfsSecrets(clnt, ctx, irm)
 			if exists {
@@ -852,20 +893,26 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 			Expect(mosc.OwnerReferences).To(BeEmpty())
 			Expect(mosc.Annotations).To(HaveKeyWithValue(mcfg.InitramfsModuleNamespaceAnnotation, irm.Namespace))
 			Expect(mosc.Annotations).To(HaveKeyWithValue(mcfg.InitramfsModuleNameAnnotation, irm.Name))
+			Expect(mosc.Spec.Containerfile).To(HaveLen(1))
+			Expect(mosc.Spec.Containerfile[0].ContainerfileArch).To(Equal(mcfgv1.NoArch))
+			Expect(mosc.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + targetImage + " AS kmod\n"))
+			Expect(mosc.Spec.Containerfile[0].Content).To(ContainSubstring("kv='" + targetKernel + "'"))
+			expectedSpec := expectedInitramfsMachineOSConfigSpec("")
 			if exists {
 				Expect(pool.UID).To(Equal(poolBefore.UID))
 				Expect(pool.Annotations).To(HaveKeyWithValue("keep", "yes"))
 				Expect(mosc.UID).To(Equal(moscBefore.UID))
 				Expect(mosc.Annotations).To(HaveKeyWithValue("keep", "yes"))
-				Expect(mosc.Spec).To(Equal(moscBefore.Spec))
-			} else {
-				Expect(mosc.Spec).To(Equal(expectedInitramfsMachineOSConfigSpec("")))
+				expectedSpec.RenderedImagePushSpec = moscBefore.Spec.RenderedImagePushSpec
 			}
+			actualSpec := mosc.Spec
+			actualSpec.Containerfile = nil
+			Expect(actualSpec).To(Equal(expectedSpec))
 		} else {
 			Expect(pool).To(BeNil())
 			Expect(mosc).To(BeNil())
 		}
-	}, Entry("image pending", false, false), Entry("image ready with new resources", true, false), Entry("image ready with existing unstamped resources", true, true))
+	}, Entry("only the previous image is ready", false, true), Entry("target image ready with new resources", true, false), Entry("target image ready with existing resources", true, true))
 
 })
 
