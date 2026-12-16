@@ -12,6 +12,7 @@ import (
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/webhook"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/webhook/hub"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2/textlogger"
@@ -47,7 +48,7 @@ func main() {
 	)
 
 	flag.StringVar(&userConfigMapName, "config", "", "Name of the ConfigMap containing user config.")
-	flag.BoolVar(&enableModule, "enable-module", false, "Enable the webhook for Module resources")
+	flag.BoolVar(&enableModule, "enable-module", false, "Enable the webhooks for Module and BootModuleConfig resources")
 	flag.BoolVar(&enableManagedClusterModule, "enable-managedclustermodule", false, "Enable the webhook for ManagedClusterModule resources")
 	flag.BoolVar(&enableNamespaceDeletion, "enable-namespace", false, "Enable the webhook for Namespace deletion")
 	flag.BoolVar(&enablePreflightValidation, "enable-preflightvalidation", false, "Enable the webhook for PreflightValidation resources")
@@ -80,10 +81,15 @@ func main() {
 	}
 
 	if enableModule {
-		logger.Info("Enabling Module webhook")
+		logger.Info("Enabling Module and BootModuleConfig webhooks")
 
-		if err = webhook.NewModuleValidator(logger).SetupWebhookWithManager(mgr); err != nil {
+		configMap := types.NamespacedName{Namespace: operatorNamespace, Name: userConfigMapName}
+		validator := webhook.NewModuleValidator(logger)
+		if err = validator.SetupWebhookWithManager(mgr, configMap); err != nil {
 			cmd.FatalError(setupLogger, err, "unable to create webhook", "webhook", "ModuleValidator")
+		}
+		if err = (&webhook.BootModuleConfigValidator{}).SetupWebhookWithManager(mgr, configMap); err != nil {
+			cmd.FatalError(setupLogger, err, "unable to create webhook", "webhook", "BootModuleConfigValidator")
 		}
 	}
 

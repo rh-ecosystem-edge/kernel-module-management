@@ -635,6 +635,26 @@ spec:
     containerPort: 443
     deploymentName: kmm-operator-webhook
     failurePolicy: Fail
+    generateName: vbootmoduleconfig.kb.io
+    rules:
+    - apiGroups:
+      - kmm.sigs.x-k8s.io
+      apiVersions:
+      - v1beta1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - bootmoduleconfigs
+    sideEffects: None
+    targetPort: 9443
+    type: ValidatingAdmissionWebhook
+    webhookPath: /validate-kmm-sigs-x-k8s-io-v1beta1-bootmoduleconfig
+  - admissionReviewVersions:
+    - v1
+    containerPort: 443
+    deploymentName: kmm-operator-webhook
+    failurePolicy: Fail
     generateName: vmodule.kb.io
     rules:
     - apiGroups:
