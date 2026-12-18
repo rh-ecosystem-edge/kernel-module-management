@@ -128,6 +128,16 @@ spec:
           - ""
           resources:
           - namespaces
+          verbs:
+          - get
+          - list
+          - manage-kmm-bootmoduleconfigs
+          - manage-kmm-modules
+          - patch
+          - watch
+        - apiGroups:
+          - ""
+          resources:
           - nodes
           verbs:
           - get
@@ -159,6 +169,17 @@ spec:
           - get
           - list
           - watch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - kmm-resource-access
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - create
+          - get
+          - patch
         - apiGroups:
           - apps
           resources:
