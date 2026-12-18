@@ -96,8 +96,10 @@ subsections removed.
 
 ## On the Spokes
 
-After the installation of KMM on the Spoke, no further action is required.
-Create `ManagedClusterModule` from the Hub to deploy kernel modules on Spoke clusters.
+Before installing or upgrading KMM on a Spoke, grant the RHACM work agent
+[`manage-kmm-modules`](./configure.md#permission-to-manage-modules) on each target namespace.
+In the RHACM `Policy` below, set `resourceNames` in the `kmm-module-manager` ClusterRole to the
+permitted `spec.spokeNamespace` values. The example above uses `some-namespace`.
 
 ### Running KMM on the Spoke
 
@@ -168,6 +170,10 @@ spec:
                 - apiGroups: [kmm.sigs.x-k8s.io]
                   resources: [modules]
                   verbs: [create, delete, get, list, patch, update, watch]
+                - apiGroups: [""]
+                  resources: [namespaces]
+                  resourceNames: [some-namespace]
+                  verbs: [manage-kmm-modules]
           - complianceType: mustonlyhave
             objectDefinition:
               apiVersion: rbac.authorization.k8s.io/v1
