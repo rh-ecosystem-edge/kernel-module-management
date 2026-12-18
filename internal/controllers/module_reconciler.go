@@ -32,12 +32,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,resourceNames=kmm-resource-access,verbs=create;get;patch
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=create;delete;get;list;patch;watch
 // +kubebuilder:rbac:groups=build.openshift.io,resources=builds,verbs=create;delete;get;list;patch;watch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=clusterclaims,resourceNames=kernel-versions.kmm.node.kubernetes.io,verbs=delete;patch;update
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=clusterclaims,verbs=create;get;list;watch
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=delete;get;list;watch
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;patch;watch
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;patch;watch;manage-kmm-modules;manage-kmm-bootmoduleconfigs
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;patch;watch
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=create;delete;get;list;patch;watch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get
