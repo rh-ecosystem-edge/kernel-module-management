@@ -27,6 +27,59 @@ metadata:
 If you want to configure `KMM Hub`, then create the `ConfigMap` with the name `kmm-operator-hub-manager-config` instead
 in the KMM-hub controller's namespace.
 
+## Permission to manage modules
+
+KMM checks for both the `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
+APIs in `admissionregistration.k8s.io/v1`. OpenShift supports these APIs from version 4.17.
+When either API is missing, KMM logs a warning, emits a `ValidatingAdmissionPolicyUnavailable`
+Warning event and skips the additional permission checks below. KMM checks again every
+minute and installs the policy once both APIs are available.
+
+Before upgrading, check which users and automation create, patch or update KMM resources.
+In addition to the usual Kubernetes permissions, each writer needs a specific verb on the target
+`Namespace` object. This includes automation that deploys a `Module` on a managed cluster.
+
+| Resource | Required verb on the namespace |
+| --- | --- |
+| `Module` | `manage-kmm-modules` |
+| `BootModuleConfig` | `manage-kmm-bootmoduleconfigs` |
+
+KMM grants both verbs to its controller so that it can update finalizers.
+The check does not apply to reads, deletes or status updates.
+
+For example, a cluster administrator can allow the `driver-maintainers` group to manage
+`Module` resources in the `drivers` namespace. Use a `ClusterRoleBinding` because
+`Namespace` is cluster-scoped. Keep `resourceNames` to limit this grant to `drivers`.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manage-modules-in-drivers
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["drivers"]
+    verbs: ["manage-kmm-modules"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: manage-modules-in-drivers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: manage-modules-in-drivers
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: driver-maintainers
+```
+
+When both APIs are available, KMM creates or adopts the `kmm-resource-access` policy and binding from
+[Red Hat solution 7151436](https://access.redhat.com/solutions/7151436) and enforces `Deny` and `Audit`.
+If you applied the workaround, keep your access grants and stop managing the policy and binding
+in GitOps. KMM restores its settings if these objects are changed or deleted.
 
 ## Reference
 
