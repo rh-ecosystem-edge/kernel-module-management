@@ -36,6 +36,7 @@ import (
 	apioperatorv1 "github.com/openshift/api/operator/v1"
 	"github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	"github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta2"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/admissionpolicy"
 	buildsignresource "github.com/rh-ecosystem-edge/kernel-module-management/internal/buildsign/resource"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/cmd"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/config"
@@ -139,6 +140,10 @@ func main() {
 	mgr, err := ctrl.NewManager(restCfg, options)
 	if err != nil {
 		cmd.FatalError(setupLogger, err, "unable to create manager")
+	}
+
+	if err = admissionpolicy.Setup(ctx, mgr, operatorNamespace); err != nil {
+		cmd.FatalError(setupLogger, err, "unable to set up KMM resource access policy")
 	}
 
 	client := mgr.GetClient()
