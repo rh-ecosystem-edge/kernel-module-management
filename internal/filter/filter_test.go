@@ -444,7 +444,7 @@ var _ = Describe("InitramfsModuleReconcilerDTKPredicate", func() {
 		mutableRef = "quay.io/openshift-release-dev/ocp-v4.0-art-dev:latest"
 	)
 	dtkKey := types.NamespacedName{Namespace: "openshift", Name: "driver-toolkit"}
-	p := InitramfsModuleReconcilerDTKPredicate()
+	p := InitramfsModuleReconcilerDTKPredicate("latest")
 
 	dtkStream := func(ref string) *imagev1.ImageStream {
 		stream := &imagev1.ImageStream{ObjectMeta: metav1.ObjectMeta{
@@ -461,6 +461,23 @@ var _ = Describe("InitramfsModuleReconcilerDTKPredicate", func() {
 	It("admits the Driver Toolkit ImageStream at creation", func() {
 		Expect(p.Create(event.CreateEvent{Object: dtkStream("")})).To(BeTrue())
 	})
+
+	DescribeTable("watches the RHEL 10 import when configured",
+		func(latestRef, rhel10Ref string, expected bool) {
+			rhel10Predicate := InitramfsModuleReconcilerDTKPredicate("latest-rhel-10")
+			oldStream := dtkStream(firstRef)
+			oldStream.Status.Tags = append(oldStream.Status.Tags, imagev1.NamedTagEventList{
+				Tag: "latest-rhel-10", Items: []imagev1.TagEvent{{DockerImageReference: firstRef}},
+			})
+			newStream := oldStream.DeepCopy()
+			newStream.Status.Tags[0].Items[0].DockerImageReference = latestRef
+			newStream.Status.Tags[1].Items[0].DockerImageReference = rhel10Ref
+
+			Expect(rhel10Predicate.Update(event.UpdateEvent{ObjectOld: oldStream, ObjectNew: newStream})).To(Equal(expected))
+		},
+		Entry("admits a change to latest-rhel-10", firstRef, nextRef, true),
+		Entry("ignores a change to latest alone", nextRef, firstRef, false),
+	)
 
 	DescribeTable("uses the current import reference when image IDs are missing",
 		func(oldReference, newReference string, expected bool) {

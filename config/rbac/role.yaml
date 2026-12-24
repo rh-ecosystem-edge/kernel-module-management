@@ -48,11 +48,6 @@ rules:
   - ""
   resources:
   - secrets
-  verbs:
-  - get
-- apiGroups:
-  - ""
-  resources:
   - serviceaccounts
   verbs:
   - get
@@ -224,6 +219,14 @@ rules:
   - list
   - patch
   - watch
+- apiGroups:
+  - machineconfiguration.openshift.io
+  resourceNames:
+  - cluster
+  resources:
+  - osimagestreams
+  verbs:
+  - get
 - apiGroups:
   - networking.k8s.io
   resources:
