@@ -47,7 +47,7 @@ metadata:
         }
       ]
     capabilities: Seamless Upgrades
-    createdAt: "2026-11-25T09:04:50Z"
+    createdAt: "2026-12-24T14:57:49Z"
     operatorframework.io/suggested-namespace: openshift-kmm
     operators.operatorframework.io/builder: operator-sdk-v1.41.1
     operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
@@ -162,11 +162,6 @@ spec:
           - ""
           resources:
           - secrets
-          verbs:
-          - get
-        - apiGroups:
-          - ""
-          resources:
           - serviceaccounts
           verbs:
           - get
@@ -338,6 +333,14 @@ spec:
           - list
           - patch
           - watch
+        - apiGroups:
+          - machineconfiguration.openshift.io
+          resourceNames:
+          - cluster
+          resources:
+          - osimagestreams
+          verbs:
+          - get
         - apiGroups:
           - networking.k8s.io
           resources:

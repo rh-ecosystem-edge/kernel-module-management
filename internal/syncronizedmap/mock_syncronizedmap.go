@@ -9,9 +9,11 @@
 package syncronizedmap
 
 import (
+	context "context"
 	reflect "reflect"
 
 	gomock "go.uber.org/mock/gomock"
+	client "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // MockKernelOsDtkMapping is a mock of KernelOsDtkMapping interface.
@@ -50,6 +52,21 @@ func (m *MockKernelOsDtkMapping) GetImage(kernelVersion string) (string, error) 
 func (mr *MockKernelOsDtkMappingMockRecorder) GetImage(kernelVersion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetImage", reflect.TypeOf((*MockKernelOsDtkMapping)(nil).GetImage), kernelVersion)
+}
+
+// InitramfsDTKTag mocks base method.
+func (m *MockKernelOsDtkMapping) InitramfsDTKTag(ctx context.Context, reader client.Reader) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InitramfsDTKTag", ctx, reader)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InitramfsDTKTag indicates an expected call of InitramfsDTKTag.
+func (mr *MockKernelOsDtkMappingMockRecorder) InitramfsDTKTag(ctx, reader any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InitramfsDTKTag", reflect.TypeOf((*MockKernelOsDtkMapping)(nil).InitramfsDTKTag), ctx, reader)
 }
 
 // KernelsForOS mocks base method.
