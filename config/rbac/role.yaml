@@ -225,6 +225,14 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - machineconfiguration.openshift.io
+  resourceNames:
+  - cluster
+  resources:
+  - osimagestreams
+  verbs:
+  - get
+- apiGroups:
   - networking.k8s.io
   resources:
   - networkpolicies

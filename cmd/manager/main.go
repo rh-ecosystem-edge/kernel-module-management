@@ -50,6 +50,7 @@ import (
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/nmc"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/syncronizedmap"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/version"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	runtimescheme "k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -128,6 +129,10 @@ func main() {
 	}
 
 	options := cg.GetManagerOptionsFromConfig(cfg, scheme)
+	// Read Secrets directly so the manager does not need cluster-wide list and watch permissions.
+	options.Client.Cache = &ctrlclient.CacheOptions{
+		DisableFor: []ctrlclient.Object{&corev1.Secret{}},
+	}
 	restCfg := ctrl.GetConfigOrDie()
 
 	ocpVersion, err := version.DiscoverOCPVersion(restCfg)
