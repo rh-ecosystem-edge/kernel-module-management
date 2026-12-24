@@ -1,8 +1,17 @@
 package syncronizedmap
 
 import (
+	"context"
+	"errors"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
+	kmmclient "github.com/rh-ecosystem-edge/kernel-module-management/internal/client"
+	"go.uber.org/mock/gomock"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // testing multiple methods at once because some of them doesn't have much to test
@@ -86,4 +95,53 @@ var _ = Describe("KernelsForOS", func() {
 		Expect(mapping.KernelsForOS(otherOSVersion)).To(ConsistOf(kernelVersion))
 		Expect(mapping.GetImage(kernelVersion)).To(Equal("new-dtk"))
 	})
+})
+
+var _ = Describe("InitramfsDTKTag", func() {
+	resource := mcfgv1.Resource("osimagestreams")
+
+	lookup := func(defaultStream string, readErr error) (string, error) {
+		ctx := context.Background()
+		reader := kmmclient.NewMockClient(gomock.NewController(GinkgoT()))
+		stream := mcfgv1.OSImageStream{
+			Spec:   mcfgv1.OSImageStreamSpec{DefaultStream: "rhel-9"},
+			Status: mcfgv1.OSImageStreamStatus{DefaultStream: defaultStream},
+		}
+		reader.EXPECT().Get(ctx, client.ObjectKey{Name: "cluster"}, gomock.AssignableToTypeOf(&mcfgv1.OSImageStream{})).
+			SetArg(2, stream).Return(readErr)
+		return NewKernelOsDtkMapping().InitramfsDTKTag(ctx, reader)
+	}
+
+	DescribeTable("selects the DTK tag from status.defaultStream", func(stream, expected string) {
+		tag, err := lookup(stream, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal(expected))
+	},
+		Entry("RHEL 9", "rhel-9", "latest"),
+		Entry("RHEL 10", "rhel-10", "latest-rhel-10"),
+	)
+
+	It("uses latest when the OSImageStream API is unavailable", func() {
+		tag, err := lookup("", &meta.NoKindMatchError{GroupKind: mcfgv1.Kind("OSImageStream")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("latest"))
+	})
+
+	DescribeTable("propagates read errors", func(readErr error) {
+		_, err := lookup("", readErr)
+		Expect(err).To(MatchError(readErr))
+	},
+		Entry("missing singleton", apierrors.NewNotFound(resource, "cluster")),
+		Entry("forbidden", apierrors.NewForbidden(resource, "cluster", errors.New("denied"))),
+		Entry("connection error", errors.New("connection refused")),
+	)
+
+	DescribeTable("rejects invalid status.defaultStream", func(stream string) {
+		_, err := lookup(stream, nil)
+		Expect(err).To(HaveOccurred())
+	},
+		Entry("missing or empty", ""),
+		Entry("malformed", "rhel 10"),
+		Entry("unknown", "rhel-11"),
+	)
 })

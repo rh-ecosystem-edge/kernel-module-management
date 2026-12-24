@@ -292,8 +292,9 @@ func InitramfsModuleReconcilerMICPredicate() predicate.Predicate {
 	}
 }
 
-// InitramfsModuleReconcilerDTKPredicate admits creation and changes to the current DTK image.
-func InitramfsModuleReconcilerDTKPredicate() predicate.Predicate {
+// InitramfsModuleReconcilerDTKPredicate admits creation of the Driver Toolkit
+// ImageStream and changes to the image imported under dtkTag.
+func InitramfsModuleReconcilerDTKPredicate(dtkTag string) predicate.Predicate {
 	return predicate.And(
 		skipDeletions,
 		predicate.Funcs{
@@ -305,15 +306,15 @@ func InitramfsModuleReconcilerDTKPredicate() predicate.Predicate {
 					return false
 				}
 
-				oldLatest := utils.CurrentImageStreamTag(oldStream, "latest")
-				newLatest := utils.CurrentImageStreamTag(newStream, "latest")
-				if newLatest.DockerImageReference == "" {
+				oldImport := utils.CurrentImageStreamTag(oldStream, dtkTag)
+				newImport := utils.CurrentImageStreamTag(newStream, dtkTag)
+				if newImport.DockerImageReference == "" {
 					return false
 				}
-				if oldLatest.DockerImageReference != "" && oldLatest.Image != "" && newLatest.Image != "" {
-					return newLatest.Image != oldLatest.Image
+				if oldImport.DockerImageReference != "" && oldImport.Image != "" && newImport.Image != "" {
+					return newImport.Image != oldImport.Image
 				}
-				return newLatest.DockerImageReference != oldLatest.DockerImageReference
+				return newImport.DockerImageReference != oldImport.DockerImageReference
 			},
 		},
 		MatchesNamespacedNamePredicate(types.NamespacedName{

@@ -157,16 +157,16 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) listSelectedNodes(ctx
 }
 
 // resolveTargetKernel mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) resolveTargetKernel(ctx context.Context) (string, error) {
+func (m *MockinitramfsModuleReconcilerHelper) resolveTargetKernel(ctx context.Context, dtkTag string) (string, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "resolveTargetKernel", ctx)
+	ret := m.ctrl.Call(m, "resolveTargetKernel", ctx, dtkTag)
 	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // resolveTargetKernel indicates an expected call of resolveTargetKernel.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) resolveTargetKernel(ctx any) *gomock.Call {
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) resolveTargetKernel(ctx, dtkTag any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "resolveTargetKernel", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).resolveTargetKernel), ctx)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "resolveTargetKernel", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).resolveTargetKernel), ctx, dtkTag)
 }

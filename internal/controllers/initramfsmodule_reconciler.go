@@ -51,19 +51,10 @@ const workerNodeLabelKey = "node-role.kubernetes.io/worker"
 
 const targetKernelRetry = 20 * time.Second
 
-// +kubebuilder:rbac:groups=kmm.sigs.x-k8s.io,resources=initramfsmodules,verbs=get;list;patch;update;watch
-// +kubebuilder:rbac:groups=kmm.sigs.x-k8s.io,resources=initramfsmodules/status,verbs=get;patch;update
-// +kubebuilder:rbac:groups=kmm.sigs.x-k8s.io,resources=initramfsmodules/finalizers,verbs=update
-// +kubebuilder:rbac:groups=kmm.sigs.x-k8s.io,resources=moduleimagesconfigs,verbs=create;get;list;patch;watch
-// +kubebuilder:rbac:groups=machineconfiguration.openshift.io,resources=machineosconfigs,verbs=create;get;list;patch;watch
-// +kubebuilder:rbac:groups=machineconfiguration.openshift.io,resources=machineconfigpools,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;patch;watch
-// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get
-// +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get
-
 type initramfsModuleReconciler struct {
 	helper initramfsModuleReconcilerHelper
 	filter *filter.Filter
+	dtkTag string
 }
 
 func NewInitramfsModuleReconciler(
@@ -73,15 +64,19 @@ func NewInitramfsModuleReconciler(
 	mcfgAPI mcfg.MCFG,
 	filter *filter.Filter,
 	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping,
+	dtkTag string,
 ) *initramfsModuleReconciler {
 	return &initramfsModuleReconciler{
 		helper: newInitramfsModuleReconcilerHelper(client, micAPI, nodeAPI, mcfgAPI, kernelOsDtkMapping),
 		filter: filter,
+		dtkTag: dtkTag,
 	}
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *initramfsModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	dtkPredicate := filter.InitramfsModuleReconcilerDTKPredicate(r.dtkTag)
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&kmmv1beta1.InitramfsModule{}).
 		Owns(&kmmv1beta1.ModuleImagesConfig{}, builder.WithPredicates(filter.InitramfsModuleReconcilerMICPredicate())).
@@ -93,7 +88,7 @@ func (r *initramfsModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&imagev1.ImageStream{},
 			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForDTK),
-			builder.WithPredicates(filter.InitramfsModuleReconcilerDTKPredicate()),
+			builder.WithPredicates(dtkPredicate),
 		).
 		Named(InitramfsModuleReconcilerName).
 		Complete(reconcile.AsReconciler[*kmmv1beta1.InitramfsModule](mgr.GetClient(), r))
@@ -105,7 +100,7 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 		return res, r.helper.finalize(ctx, irm)
 	}
 
-	kernel, err := r.helper.resolveTargetKernel(ctx)
+	kernel, err := r.helper.resolveTargetKernel(ctx, r.dtkTag)
 	if err != nil {
 		return res, err
 	}
@@ -149,7 +144,7 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 //go:generate mockgen -source=initramfsmodule_reconciler.go -package=controllers -destination=mock_initramfsmodule_reconciler.go initramfsModuleReconcilerHelper
 
 type initramfsModuleReconcilerHelper interface {
-	resolveTargetKernel(ctx context.Context) (string, error)
+	resolveTargetKernel(ctx context.Context, dtkTag string) (string, error)
 	listSelectedNodes(ctx context.Context, irm *kmmv1beta1.InitramfsModule) ([]v1.Node, error)
 	handleNodeLabels(ctx context.Context, irm *kmmv1beta1.InitramfsModule, nodes []v1.Node) error
 	handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) error
@@ -184,14 +179,14 @@ func newInitramfsModuleReconcilerHelper(
 	}
 }
 
-func (h *initramfsModuleReconcilerHelperImpl) resolveTargetKernel(ctx context.Context) (string, error) {
+func (h *initramfsModuleReconcilerHelperImpl) resolveTargetKernel(ctx context.Context, dtkTag string) (string, error) {
 	key := client.ObjectKey{Namespace: constants.DTKImageStreamNamespace, Name: constants.DTKImageStreamName}
 	var stream imagev1.ImageStream
 	if err := h.client.Get(ctx, key, &stream); err != nil {
 		return "", fmt.Errorf("get Driver Toolkit ImageStream %s: %w", key, err)
 	}
 
-	osVersion, err := targetRHCOSVersion(&stream)
+	osVersion, err := targetRHCOSVersion(&stream, dtkTag)
 	if err != nil {
 		return "", err
 	}
@@ -207,28 +202,32 @@ func (h *initramfsModuleReconcilerHelperImpl) resolveTargetKernel(ctx context.Co
 		}
 		selectedKernel = kernel
 	}
+	if selectedKernel == "" {
+		log.FromContext(ctx).Info("Waiting for a default kernel matching the Driver Toolkit image",
+			"tag", dtkTag, "osImageVersion", osVersion, "retryAfter", targetKernelRetry)
+	}
 	return selectedKernel, nil
 }
 
-func targetRHCOSVersion(stream *imagev1.ImageStream) (string, error) {
-	latestReference := utils.CurrentImageStreamTag(stream, "latest").DockerImageReference
-	if latestReference == "" {
-		return "", errors.New("Driver Toolkit ImageStream has no current latest image")
+func targetRHCOSVersion(stream *imagev1.ImageStream, dtkTag string) (string, error) {
+	reference := utils.CurrentImageStreamTag(stream, dtkTag).DockerImageReference
+	if reference == "" {
+		return "", fmt.Errorf("Driver Toolkit ImageStream has no current image for tag %q", dtkTag)
 	}
 
 	var target string
 	for _, tag := range stream.Status.Tags {
 		if tag.Tag == "" || osVersionRegexp.FindString(tag.Tag) != tag.Tag || len(tag.Items) == 0 ||
-			tag.Items[0].DockerImageReference != latestReference {
+			tag.Items[0].DockerImageReference != reference {
 			continue
 		}
 		if target != "" {
-			return "", errors.New("multiple RHCOS tags match the latest Driver Toolkit image")
+			return "", fmt.Errorf("multiple RHCOS tags match Driver Toolkit tag %q", dtkTag)
 		}
 		target = tag.Tag
 	}
 	if target == "" {
-		return "", errors.New("no RHCOS tag matches the latest Driver Toolkit image")
+		return "", fmt.Errorf("no RHCOS tag matches Driver Toolkit tag %q", dtkTag)
 	}
 	return target, nil
 }
