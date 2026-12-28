@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	imagev1 "github.com/openshift/api/image/v1"
+	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	"go.uber.org/mock/gomock"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -431,9 +432,59 @@ var _ = Describe("InitramfsModuleReconcilerNodePredicate", func() {
 		Expect(p.Update(event.UpdateEvent{ObjectOld: oldNode, ObjectNew: newNode})).To(BeFalse())
 	})
 
+	It("accepts an update that changes the current MachineOS image", func() {
+		oldNode := worker("w1")
+		oldNode.Annotations = map[string]string{"machineconfiguration.openshift.io/currentImage": "os@sha256:old"}
+		newNode := oldNode.DeepCopy()
+		newNode.Annotations["machineconfiguration.openshift.io/currentImage"] = "os@sha256:new"
+
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldNode, ObjectNew: newNode})).To(BeTrue())
+	})
+
 	It("rejects deletion and generic events", func() {
 		Expect(p.Delete(event.DeleteEvent{Object: worker("w1")})).To(BeFalse())
 		Expect(p.Generic(event.GenericEvent{Object: worker("w1")})).To(BeFalse())
+	})
+})
+
+var _ = Describe("InitramfsModuleReconcilerMachineOSConfigPredicate", func() {
+	p := InitramfsModuleReconcilerMachineOSConfigPredicate()
+
+	It("accepts the shared MachineOSConfig create, relevant updates, and delete", func() {
+		oldConfig := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{Name: "kmm-initramfs"}}
+		newConfig := oldConfig.DeepCopy()
+		newConfig.Status.CurrentImagePullSpec = "os@sha256:new"
+
+		Expect(p.Create(event.CreateEvent{Object: newConfig})).To(BeTrue())
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldConfig, ObjectNew: newConfig})).To(BeTrue())
+		Expect(p.Delete(event.DeleteEvent{Object: newConfig})).To(BeTrue())
+	})
+
+	It("ignores other MachineOSConfigs and metadata-only updates", func() {
+		other := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
+		oldConfig := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{Name: "kmm-initramfs"}}
+		newConfig := oldConfig.DeepCopy()
+		newConfig.ResourceVersion = "2"
+
+		Expect(p.Create(event.CreateEvent{Object: other})).To(BeFalse())
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldConfig, ObjectNew: newConfig})).To(BeFalse())
+		Expect(p.Delete(event.DeleteEvent{Object: other})).To(BeFalse())
+	})
+
+	It("ignores status updates that do not touch the current image pull spec", func() {
+		oldConfig := &mcfgv1.MachineOSConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "kmm-initramfs"},
+			Status: mcfgv1.MachineOSConfigStatus{
+				CurrentImagePullSpec: "os@sha256:current",
+				Conditions:           []metav1.Condition{},
+			},
+		}
+		newConfig := oldConfig.DeepCopy()
+		newConfig.Status.Conditions = []metav1.Condition{
+			{Type: "Available", Status: "True", LastTransitionTime: metav1.Now()},
+		}
+
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldConfig, ObjectNew: newConfig})).To(BeFalse())
 	})
 })
 

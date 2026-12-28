@@ -54,6 +54,20 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) finalize(ctx, irm any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "finalize", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).finalize), ctx, irm)
 }
 
+// handleFinalizer mocks base method.
+func (m *MockinitramfsModuleReconcilerHelper) handleFinalizer(ctx context.Context, irm *v1beta1.InitramfsModule) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "handleFinalizer", ctx, irm)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// handleFinalizer indicates an expected call of handleFinalizer.
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleFinalizer(ctx, irm any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleFinalizer", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleFinalizer), ctx, irm)
+}
+
 // handleMIC mocks base method.
 func (m *MockinitramfsModuleReconcilerHelper) handleMIC(ctx context.Context, irm *v1beta1.InitramfsModule, kernelVersion string) error {
 	m.ctrl.T.Helper()
@@ -124,6 +138,20 @@ func (m *MockinitramfsModuleReconcilerHelper) handleNodeLabels(ctx context.Conte
 func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleNodeLabels(ctx, irm, nodes any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleNodeLabels", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleNodeLabels), ctx, irm, nodes)
+}
+
+// handleReadyLabels mocks base method.
+func (m *MockinitramfsModuleReconcilerHelper) handleReadyLabels(ctx context.Context, irm *v1beta1.InitramfsModule, selectedNodes []v1.Node) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "handleReadyLabels", ctx, irm, selectedNodes)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// handleReadyLabels indicates an expected call of handleReadyLabels.
+func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleReadyLabels(ctx, irm, selectedNodes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleReadyLabels", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleReadyLabels), ctx, irm, selectedNodes)
 }
 
 // isKmodImageReady mocks base method.

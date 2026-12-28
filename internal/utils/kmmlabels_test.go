@@ -12,6 +12,67 @@ var _ = Describe("GetDRATargetNodeLabel", func() {
 	})
 })
 
+var _ = Describe("GetKernelModuleReadyNodeLabel", func() {
+	It("should work as expected", func() {
+		res := GetKernelModuleReadyNodeLabel("some-namespace", "some-module")
+		Expect(res).To(Equal("kmm.node.kubernetes.io/some-namespace.some-module.ready"))
+	})
+
+	It("falls back to a stable hash when the label name would exceed 63 characters", func() {
+		namespace := "some-really-long-namespace-that-keeps-going-well-beyond-sixty-three-chars"
+		module := "an-equally-long-module-name-that-also-keeps-going-and-going-and-going"
+
+		res := GetKernelModuleReadyNodeLabel(namespace, module)
+		name := res[len("kmm.node.kubernetes.io/"):]
+
+		Expect(len(name)).To(BeNumerically("<=", maxLabelNameLength))
+		ok, _, _ := IsKernelModuleReadyNodeLabel(res)
+		Expect(ok).To(BeTrue())
+		Expect(GetKernelModuleReadyNodeLabel(namespace, module)).To(Equal(res))
+		Expect(GetKernelModuleReadyNodeLabel(namespace, module+"-2")).NotTo(Equal(res))
+	})
+})
+
+var _ = Describe("GetKernelModuleVersionReadyNodeLabel", func() {
+	It("should work as expected", func() {
+		res := GetKernelModuleVersionReadyNodeLabel("some-namespace", "some-module")
+		Expect(res).To(Equal("kmm.node.kubernetes.io/some-namespace.some-module.version.ready"))
+	})
+
+	It("falls back to a stable hash when the label name would exceed 63 characters", func() {
+		namespace := "some-really-long-namespace-that-keeps-going-well-beyond-sixty-three-chars"
+		module := "an-equally-long-module-name-that-also-keeps-going-and-going-and-going"
+
+		res := GetKernelModuleVersionReadyNodeLabel(namespace, module)
+		name := res[len("kmm.node.kubernetes.io/"):]
+
+		Expect(len(name)).To(BeNumerically("<=", maxLabelNameLength))
+		Expect(IsKernelModuleVersionReadyNodeLabel(res)).To(BeTrue())
+		Expect(GetKernelModuleVersionReadyNodeLabel(namespace, module)).To(Equal(res))
+		Expect(GetKernelModuleVersionReadyNodeLabel(namespace, module+"-2")).NotTo(Equal(res))
+	})
+})
+
+var _ = Describe("GetInitramfsModuleReadyNodeLabel", func() {
+	It("should work as expected", func() {
+		res := GetInitramfsModuleReadyNodeLabel("some-namespace", "some-module")
+		Expect(res).To(Equal("kmm.node.kubernetes.io/initramfs.some-namespace.some-module"))
+	})
+
+	It("falls back to a stable hash when the label name would exceed 63 characters", func() {
+		namespace := "some-really-long-namespace-that-keeps-going-well-beyond-sixty-three-chars"
+		module := "an-equally-long-module-name-that-also-keeps-going-and-going-and-going"
+
+		res := GetInitramfsModuleReadyNodeLabel(namespace, module)
+		name := res[len("kmm.node.kubernetes.io/"):]
+
+		Expect(len(name)).To(Equal(63))
+		Expect(res).To(HavePrefix("kmm.node.kubernetes.io/initramfs."))
+		Expect(GetInitramfsModuleReadyNodeLabel(namespace, module)).To(Equal(res))
+		Expect(GetInitramfsModuleReadyNodeLabel(namespace, module+"-2")).NotTo(Equal(res))
+	})
+})
+
 var _ = Describe("GetModuleVersionLabelName", func() {
 	It("should work as expected", func() {
 		res := GetModuleVersionLabelName("some-namespace", "some-name")

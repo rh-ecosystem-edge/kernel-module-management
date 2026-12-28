@@ -99,7 +99,7 @@ func (n *node) UpdateLabels(ctx context.Context, node *v1.Node, toBeAdded, toBeR
 	}
 
 	if err := n.client.Patch(ctx, node, client.MergeFrom(original)); err != nil {
-		return fmt.Errorf("could not patch node: %v", err)
+		return fmt.Errorf("could not patch node: %w", err)
 	}
 	return nil
 }

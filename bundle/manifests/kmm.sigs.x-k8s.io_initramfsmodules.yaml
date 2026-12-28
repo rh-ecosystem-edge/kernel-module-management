@@ -23,7 +23,9 @@ spec:
   - name: v1beta1
     schema:
       openAPIV3Schema:
-        description: InitramfsModule describes OOT kernel modules to include in initramfs.
+        description: |-
+          InitramfsModule describes OOT kernel modules to include in initramfs.
+          This feature requires OpenShift 4.22 or later with MachineOSConfig v1.
         properties:
           apiVersion:
             description: |-
@@ -273,6 +275,14 @@ spec:
                   - name
                   - state
                   type: object
+                type: array
+              successfulImagePullSpecs:
+                description: |-
+                  SuccessfulImagePullSpecs contains image pull specs that the Machine Config
+                  Operator has successfully built for this InitramfsModule. Keeping older
+                  successful images lets nodes remain ready while a newer image rolls out.
+                items:
+                  type: string
                 type: array
             type: object
         type: object

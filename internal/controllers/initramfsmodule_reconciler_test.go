@@ -18,12 +18,14 @@ import (
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mic"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/node"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/syncronizedmap"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/utils"
 	"go.uber.org/mock/gomock"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -116,9 +118,20 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		Expect(err.Error()).To(ContainSubstring("finalize failed"))
 	})
 
+	It("returns the finalizer error and does not reconcile further", func() {
+		irm := newIRM(nil, nil, nil)
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(errors.New("patch failed"))
+
+		_, err := r.Reconcile(ctx, irm)
+
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("patch failed"))
+	})
+
 	It("requeues every 20 seconds while the target kernel is unknown", func() {
 		irm := newIRM(nil, nil, nil)
 		retry := reconcile.Result{RequeueAfter: 20 * time.Second}
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil).Times(2)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return("", nil).Times(2)
 
 		for range 2 {
@@ -132,6 +145,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the target kernel selection error before writing any resources", func() {
 		irm := newIRM(nil, nil, nil)
 		failure := errors.New("could not resolve a kernel")
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return("", failure)
 
 		_, err := r.Reconcile(ctx, irm)
@@ -141,6 +155,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 
 	It("returns the list error and does not build images", func() {
 		irm := newIRM(nil, nil, nil)
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nil, errors.New("list failed"))
 
@@ -153,6 +168,7 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the node label error and does not build images", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(errors.New("label failed"))
@@ -167,9 +183,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
+			mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil),
 			mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil),
 			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
 			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
+			mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(nil),
 			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
 			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil),
 			mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil),
@@ -186,9 +204,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the handleMIC error", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil)
+		mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(nil)
 		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(errors.New("apply failed"))
 
 		_, err := r.Reconcile(ctx, irm)
@@ -201,9 +221,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
+			mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil),
 			mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil),
 			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
 			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
+			mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(nil),
 			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
 			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(false, nil),
 		)
@@ -218,9 +240,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
 		gomock.InOrder(
+			mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil),
 			mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil),
 			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
 			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
+			mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(nil),
 			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
 			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(false, errors.New("get failed")),
 		)
@@ -231,12 +255,55 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 		Expect(err.Error()).To(ContainSubstring("get failed"))
 	})
 
+	It("keeps reconciling when the ready-label update fails and returns the error at the end", func() {
+		irm := newIRM(nil, nil, nil)
+		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		readyLabelFailure := errors.New("label patch failed")
+		gomock.InOrder(
+			mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil),
+			mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil),
+			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
+			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
+			mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(readyLabelFailure),
+			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
+			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil),
+			mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil),
+			mockHelper.EXPECT().handleMachineOSConfigSecrets(ctx, irm).Return(mcfg.InitramfsPullSecretName, "builder-dockercfg-mco", nil),
+			mockHelper.EXPECT().handleMachineOSConfig(ctx, irm, targetKernel, mcfg.InitramfsPullSecretName, "builder-dockercfg-mco").Return(nil),
+		)
+
+		_, err := r.Reconcile(ctx, irm)
+
+		Expect(err).To(MatchError(readyLabelFailure))
+	})
+
+	It("still returns the ready-label error when the image is not ready", func() {
+		irm := newIRM(nil, nil, nil)
+		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		readyLabelFailure := errors.New("label patch failed")
+		gomock.InOrder(
+			mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil),
+			mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil),
+			mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil),
+			mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil),
+			mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(readyLabelFailure),
+			mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil),
+			mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(false, nil),
+		)
+
+		_, err := r.Reconcile(ctx, irm)
+
+		Expect(err).To(MatchError(readyLabelFailure))
+	})
+
 	It("returns the MachineConfigPool error", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil)
+		mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(nil)
 		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil)
 		mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil)
 		mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(errors.New("mcp failed"))
@@ -250,9 +317,11 @@ var _ = Describe("InitramfsModuleReconciler_Reconcile", func() {
 	It("returns the MachineOSConfig error", func() {
 		irm := newIRM(nil, nil, nil)
 		nodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		mockHelper.EXPECT().handleFinalizer(ctx, irm).Return(nil)
 		mockHelper.EXPECT().resolveTargetKernel(ctx, r.dtkTag).Return(targetKernel, nil)
 		mockHelper.EXPECT().listSelectedNodes(ctx, irm).Return(nodes, nil)
 		mockHelper.EXPECT().handleNodeLabels(ctx, irm, nodes).Return(nil)
+		mockHelper.EXPECT().handleReadyLabels(ctx, irm, nodes).Return(nil)
 		mockHelper.EXPECT().handleMIC(ctx, irm, targetKernel).Return(nil)
 		mockHelper.EXPECT().isKmodImageReady(ctx, irm, targetKernel).Return(true, nil)
 		mockHelper.EXPECT().handleMachineConfigPool(ctx, irm).Return(nil)
@@ -478,8 +547,160 @@ var _ = Describe("initramfsModuleReconcilerHelper", func() {
 		Expect(h.handleMIC(ctx, irm, "6.1.0")).To(MatchError(failure))
 	})
 
-	It("finalizes without calling the API", func() {
+	It("finalizes without labels to remove", func() {
+		mockNode.EXPECT().GetAllNodesBySelector(ctx, nil).Return(nil, nil)
 		Expect(h.finalize(ctx, newIRM(nil, nil, nil))).To(Succeed())
+	})
+
+	It("removes the ready label from every node and drops the finalizer", func() {
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(nil, nil, nil)
+		irm.Finalizers = []string{constants.InitramfsModuleFinalizer}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irm).Build()
+
+		readyLabel := utils.GetInitramfsModuleReadyNodeLabel(irm.Namespace, irm.Name)
+		nodeAPI := node.NewMockNode(ctrl)
+		helper := newInitramfsModuleReconcilerHelper(clnt, nil, nodeAPI, nil, nil)
+		irmInMemory := irm.DeepCopy()
+
+		allNodes := []v1.Node{
+			{ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{readyLabel: ""}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "n2", Labels: map[string]string{readyLabel: ""}}},
+		}
+
+		gomock.InOrder(
+			nodeAPI.EXPECT().GetAllNodesBySelector(ctx, nil).Return(allNodes, nil),
+			nodeAPI.EXPECT().UpdateLabels(ctx, &allNodes[0], nil, map[string]string{readyLabel: "", mcfg.InitramfsNodeRoleLabel: ""}).Return(nil),
+			nodeAPI.EXPECT().UpdateLabels(ctx, &allNodes[1], nil, map[string]string{readyLabel: "", mcfg.InitramfsNodeRoleLabel: ""}).Return(nil),
+		)
+
+		Expect(helper.finalize(ctx, irmInMemory)).To(Succeed())
+
+		updated := &kmmv1beta1.InitramfsModule{}
+		Expect(clnt.Get(ctx, client.ObjectKeyFromObject(irm), updated)).To(Succeed())
+		Expect(updated.Finalizers).NotTo(ContainElement(constants.InitramfsModuleFinalizer))
+		Expect(irmInMemory.Finalizers).NotTo(ContainElement(constants.InitramfsModuleFinalizer))
+	})
+
+	It("deletes owned MachineOSConfig and MachineConfigPool before dropping the finalizer", func() {
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(map[string]string{"kmm-test": "initramfs"}, nil, nil)
+		irm.UID = types.UID("irm-uid")
+		irm.Finalizers = []string{constants.InitramfsModuleFinalizer}
+		stamp := map[string]string{
+			mcfg.InitramfsModuleNamespaceAnnotation: irm.Namespace,
+			mcfg.InitramfsModuleNameAnnotation:      irm.Name,
+			mcfg.InitramfsModuleUIDAnnotation:       string(irm.UID),
+		}
+		mosc := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{
+			Name:        mcfg.InitramfsMachineOSConfigName,
+			Annotations: stamp,
+		}}
+		pool := &mcfgv1.MachineConfigPool{ObjectMeta: metav1.ObjectMeta{
+			Name:        mcfg.InitramfsPoolName,
+			Annotations: stamp,
+		}}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irm, mosc, pool).Build()
+		nodeAPI := node.NewMockNode(ctrl)
+		helper := newInitramfsModuleReconcilerHelper(clnt, nil, nodeAPI, nil, nil)
+		nodeAPI.EXPECT().GetAllNodesBySelector(ctx, nil).Return(nil, nil)
+
+		Expect(helper.finalize(ctx, irm)).To(Succeed())
+		moscErr := clnt.Get(ctx, client.ObjectKey{Name: mcfg.InitramfsMachineOSConfigName}, &mcfgv1.MachineOSConfig{})
+		Expect(apierrors.IsNotFound(moscErr)).To(BeTrue())
+		poolErr := clnt.Get(ctx, client.ObjectKey{Name: mcfg.InitramfsPoolName}, &mcfgv1.MachineConfigPool{})
+		Expect(apierrors.IsNotFound(poolErr)).To(BeTrue())
+		Expect(irm.Finalizers).NotTo(ContainElement(constants.InitramfsModuleFinalizer))
+	})
+
+	It("keeps shared resources and role labels while another InitramfsModule is active", func() {
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(nil, nil, nil)
+		irm.UID = types.UID("deleting-irm-uid")
+		irm.Finalizers = []string{constants.InitramfsModuleFinalizer}
+		now := metav1.Now()
+		irm.DeletionTimestamp = &now
+
+		sibling := newIRM(nil, nil, nil)
+		sibling.Name = "storage"
+		sibling.UID = types.UID("active-irm-uid")
+		stamp := map[string]string{
+			mcfg.InitramfsModuleNamespaceAnnotation: sibling.Namespace,
+			mcfg.InitramfsModuleNameAnnotation:      sibling.Name,
+			mcfg.InitramfsModuleUIDAnnotation:       string(sibling.UID),
+		}
+		mosc := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{
+			Name:        mcfg.InitramfsMachineOSConfigName,
+			Annotations: stamp,
+		}}
+		pool := &mcfgv1.MachineConfigPool{ObjectMeta: metav1.ObjectMeta{
+			Name:        mcfg.InitramfsPoolName,
+			Annotations: stamp,
+		}}
+		irmStored := irm.DeepCopy()
+		irmStored.DeletionTimestamp = nil
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irmStored, sibling, mosc, pool).Build()
+		nodeAPI := node.NewMockNode(ctrl)
+		helper := newInitramfsModuleReconcilerHelper(clnt, nil, nodeAPI, nil, nil)
+		readyLabel := utils.GetInitramfsModuleReadyNodeLabel(irm.Namespace, irm.Name)
+		nodes := []v1.Node{{ObjectMeta: metav1.ObjectMeta{
+			Name: "worker-1",
+			Labels: map[string]string{
+				readyLabel:                  "",
+				mcfg.InitramfsNodeRoleLabel: "",
+			},
+		}}}
+		nodeAPI.EXPECT().GetAllNodesBySelector(ctx, nil).Return(nodes, nil)
+		nodeAPI.EXPECT().UpdateLabels(ctx, &nodes[0], nil, map[string]string{readyLabel: ""}).Return(nil)
+
+		Expect(helper.finalize(ctx, irm)).To(Succeed())
+		Expect(clnt.Get(ctx, client.ObjectKey{Name: mcfg.InitramfsMachineOSConfigName}, &mcfgv1.MachineOSConfig{})).To(Succeed())
+		Expect(clnt.Get(ctx, client.ObjectKey{Name: mcfg.InitramfsPoolName}, &mcfgv1.MachineConfigPool{})).To(Succeed())
+		updated := &kmmv1beta1.InitramfsModule{}
+		Expect(clnt.Get(ctx, client.ObjectKeyFromObject(irm), updated)).To(Succeed())
+		Expect(updated.Finalizers).NotTo(ContainElement(constants.InitramfsModuleFinalizer))
+	})
+
+	It("does not wedge finalization when shared resources have a foreign stamp", func() {
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(map[string]string{"kmm-test": "initramfs"}, nil, nil)
+		irm.UID = types.UID("deleting-irm-uid")
+		irm.Finalizers = []string{constants.InitramfsModuleFinalizer}
+		stamp := map[string]string{
+			mcfg.InitramfsModuleNamespaceAnnotation: "other-ns",
+			mcfg.InitramfsModuleNameAnnotation:      "other-name",
+			mcfg.InitramfsModuleUIDAnnotation:       "other-uid",
+		}
+		mosc := &mcfgv1.MachineOSConfig{ObjectMeta: metav1.ObjectMeta{
+			Name:        mcfg.InitramfsMachineOSConfigName,
+			Annotations: stamp,
+		}}
+		pool := &mcfgv1.MachineConfigPool{ObjectMeta: metav1.ObjectMeta{
+			Name:        mcfg.InitramfsPoolName,
+			Annotations: stamp,
+		}}
+		irmStored := irm.DeepCopy()
+		irmStored.DeletionTimestamp = nil
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irmStored, mosc, pool).Build()
+		nodeAPI := node.NewMockNode(ctrl)
+		helper := newInitramfsModuleReconcilerHelper(clnt, nil, nodeAPI, nil, nil)
+		nodeAPI.EXPECT().GetAllNodesBySelector(ctx, nil).Return(nil, nil)
+
+		Expect(helper.finalize(ctx, irm)).To(Succeed())
+		Expect(clnt.Get(ctx, client.ObjectKey{Name: mcfg.InitramfsMachineOSConfigName}, &mcfgv1.MachineOSConfig{})).To(Succeed())
+		Expect(clnt.Get(ctx, client.ObjectKey{Name: mcfg.InitramfsPoolName}, &mcfgv1.MachineConfigPool{})).To(Succeed())
 	})
 
 })
@@ -603,6 +824,154 @@ var _ = Describe("handleNodeLabels", func() {
 
 		Expect(err).To(MatchError(ContainSubstring("w1")))
 		Expect(err.Error()).NotTo(ContainSubstring("w2"))
+	})
+})
+
+var _ = Describe("handleReadyLabels", func() {
+	It("labels selected nodes running a successful image and removes the label elsewhere", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(map[string]string{"kmm-test": "initramfs"}, nil, nil)
+		irm.UID = types.UID("irm-uid")
+		irm.Status.SuccessfulImagePullSpecs = []string{"registry.example.com/os@sha256:old"}
+		mosc := &mcfgv1.MachineOSConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: mcfg.InitramfsMachineOSConfigName,
+				Annotations: map[string]string{
+					mcfg.InitramfsModuleNamespaceAnnotation: irm.Namespace,
+					mcfg.InitramfsModuleNameAnnotation:      irm.Name,
+					mcfg.InitramfsModuleUIDAnnotation:       string(irm.UID),
+				},
+			},
+			Status: mcfgv1.MachineOSConfigStatus{CurrentImagePullSpec: "registry.example.com/os@sha256:new"},
+		}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irm, mosc).
+			WithStatusSubresource(&kmmv1beta1.InitramfsModule{}).Build()
+		ctrl := gomock.NewController(GinkgoT())
+		mockNode := node.NewMockNode(ctrl)
+		h := newInitramfsModuleReconcilerHelper(clnt, nil, mockNode, nil, nil)
+
+		readyLabel := utils.GetInitramfsModuleReadyNodeLabel(irm.Namespace, irm.Name)
+		selectedNodes := []v1.Node{nodeWithKernel("n1", "6.1.0"), nodeWithKernel("n2", "6.1.0")}
+		allNodes := []v1.Node{
+			{ObjectMeta: metav1.ObjectMeta{Name: "n1", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:new"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "n2", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "n3", Labels: map[string]string{readyLabel: ""}, Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:new"}}},
+		}
+		gomock.InOrder(
+			mockNode.EXPECT().GetAllNodesBySelector(ctx, nil).Return(allNodes, nil),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[0], map[string]string{readyLabel: ""}, nil).Return(nil),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[1], map[string]string{readyLabel: ""}, nil).Return(nil),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[2], nil, map[string]string{readyLabel: ""}).Return(nil),
+		)
+
+		Expect(h.handleReadyLabels(ctx, irm, selectedNodes)).To(Succeed())
+		Expect(irm.Status.SuccessfulImagePullSpecs).To(Equal([]string{
+			"registry.example.com/os@sha256:old",
+			"registry.example.com/os@sha256:new",
+		}))
+	})
+
+	It("does not inherit the image from a MachineOSConfig owned by another InitramfsModule", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(map[string]string{"kmm-test": "initramfs"}, nil, nil)
+		irm.UID = types.UID("new-irm-uid")
+		mosc := &mcfgv1.MachineOSConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: mcfg.InitramfsMachineOSConfigName,
+				Annotations: map[string]string{
+					mcfg.InitramfsModuleNamespaceAnnotation: "old-ns",
+					mcfg.InitramfsModuleNameAnnotation:      "old-name",
+					mcfg.InitramfsModuleUIDAnnotation:       "old-irm-uid",
+				},
+			},
+			Status: mcfgv1.MachineOSConfigStatus{CurrentImagePullSpec: "registry.example.com/os@sha256:old"},
+		}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irm, mosc).Build()
+		ctrl := gomock.NewController(GinkgoT())
+		mockNode := node.NewMockNode(ctrl)
+		h := newInitramfsModuleReconcilerHelper(clnt, nil, mockNode, nil, nil)
+
+		readyLabel := utils.GetInitramfsModuleReadyNodeLabel(irm.Namespace, irm.Name)
+		selectedNodes := []v1.Node{nodeWithKernel("n1", "6.1.0")}
+		allNodes := []v1.Node{{ObjectMeta: metav1.ObjectMeta{
+			Name:        "n1",
+			Labels:      map[string]string{readyLabel: ""},
+			Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"},
+		}}}
+		mockNode.EXPECT().GetAllNodesBySelector(ctx, nil).Return(allNodes, nil)
+		mockNode.EXPECT().UpdateLabels(ctx, &allNodes[0], nil, map[string]string{readyLabel: ""}).Return(nil)
+
+		Expect(h.handleReadyLabels(ctx, irm, selectedNodes)).To(Succeed())
+		Expect(irm.Status.SuccessfulImagePullSpecs).To(BeEmpty())
+	})
+
+	It("attempts later nodes when a node update fails and returns a joined error", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(map[string]string{"kmm-test": "initramfs"}, nil, nil)
+		irm.Status.SuccessfulImagePullSpecs = []string{"registry.example.com/os@sha256:old"}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irm).Build()
+		ctrl := gomock.NewController(GinkgoT())
+		mockNode := node.NewMockNode(ctrl)
+		h := newInitramfsModuleReconcilerHelper(clnt, nil, mockNode, nil, nil)
+
+		readyLabel := utils.GetInitramfsModuleReadyNodeLabel(irm.Namespace, irm.Name)
+		selectedNodes := []v1.Node{nodeWithKernel("n1", "6.1.0"), nodeWithKernel("n2", "6.1.0"), nodeWithKernel("n3", "6.1.0")}
+		allNodes := []v1.Node{
+			{ObjectMeta: metav1.ObjectMeta{Name: "n1", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "n2", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "n3", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"}}},
+		}
+		nodeFailure := errors.New("apiserver unavailable")
+		gomock.InOrder(
+			mockNode.EXPECT().GetAllNodesBySelector(ctx, nil).Return(allNodes, nil),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[0], map[string]string{readyLabel: ""}, nil).Return(nodeFailure),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[1], map[string]string{readyLabel: ""}, nil).Return(nil),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[2], map[string]string{readyLabel: ""}, nil).Return(nil),
+		)
+
+		err := h.handleReadyLabels(ctx, irm, selectedNodes)
+		Expect(err).To(MatchError(ContainSubstring("could not update initramfs ready label on node n1")))
+	})
+
+	It("tolerates nodes that disappeared after the list", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(kmmv1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(mcfgv1.Install(scheme)).To(Succeed())
+
+		irm := newIRM(map[string]string{"kmm-test": "initramfs"}, nil, nil)
+		irm.Status.SuccessfulImagePullSpecs = []string{"registry.example.com/os@sha256:old"}
+		clnt := fake.NewClientBuilder().WithScheme(scheme).WithObjects(irm).Build()
+		ctrl := gomock.NewController(GinkgoT())
+		mockNode := node.NewMockNode(ctrl)
+		h := newInitramfsModuleReconcilerHelper(clnt, nil, mockNode, nil, nil)
+
+		readyLabel := utils.GetInitramfsModuleReadyNodeLabel(irm.Namespace, irm.Name)
+		selectedNodes := []v1.Node{nodeWithKernel("n1", "6.1.0"), nodeWithKernel("n2", "6.1.0")}
+		allNodes := []v1.Node{
+			{ObjectMeta: metav1.ObjectMeta{Name: "n1", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "n2", Annotations: map[string]string{mcfg.MachineConfigCurrentImageAnnotation: "registry.example.com/os@sha256:old"}}},
+		}
+		gomock.InOrder(
+			mockNode.EXPECT().GetAllNodesBySelector(ctx, nil).Return(allNodes, nil),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[0], map[string]string{readyLabel: ""}, nil).
+				Return(apierrors.NewNotFound(schema.GroupResource{Group: "", Resource: "nodes"}, "n1")),
+			mockNode.EXPECT().UpdateLabels(ctx, &allNodes[1], map[string]string{readyLabel: ""}, nil).Return(nil),
+		)
+
+		Expect(h.handleReadyLabels(ctx, irm, selectedNodes)).To(Succeed())
 	})
 })
 
@@ -831,6 +1200,12 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 			micAPI.SetImageStatus(micObj, targetImage, kmmv1beta1.ImageExists)
 		}
 		calls := []*gomock.Call{
+			clnt.EXPECT().Patch(ctx, gomock.AssignableToTypeOf(&kmmv1beta1.InitramfsModule{}), gomock.Any()).DoAndReturn(
+				func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+					Expect(obj.(*kmmv1beta1.InitramfsModule).Finalizers).To(ContainElement(constants.InitramfsModuleFinalizer))
+					return nil
+				},
+			),
 			clnt.EXPECT().Get(ctx, dtkKey, gomock.AssignableToTypeOf(&imagev1.ImageStream{})).DoAndReturn(
 				func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 					obj.(*imagev1.ImageStream).Status.Tags = []imagev1.NamedTagEventList{
@@ -841,6 +1216,8 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 				},
 			),
 			mockNode.EXPECT().GetAllNodesBySelector(ctx, selector).Return(nodes, nil),
+			expectGetNotFound(clnt, ctx, mcfg.InitramfsMachineOSConfigName, &mcfgv1.MachineOSConfig{}),
+			mockNode.EXPECT().GetAllNodesBySelector(ctx, nil).Return(nil, nil),
 			mockMIC.EXPECT().CreateOrPatch(
 				ctx, "irm-"+irmName, irmNS,
 				[]kmmv1beta1.ModuleImageSpec{{Image: targetImage, KernelVersion: targetKernel, DirName: irm.Spec.DirName}},
@@ -979,6 +1356,7 @@ var _ = Describe("InitramfsModule Driver Toolkit events", func() {
 		mocks := gomock.NewController(GinkgoT())
 		nodeAPI := node.NewMockNode(mocks)
 		nodeAPI.EXPECT().GetAllNodesBySelector(ctx, workerSelector).Return(nil, nil).Times(3)
+		nodeAPI.EXPECT().GetAllNodesBySelector(ctx, nil).Return(nil, nil).Times(3)
 		mcfgAPI := mcfg.NewMockMCFG(mocks)
 		micAPI := mic.New(clnt, testScheme)
 		filterAPI := filter.New(clnt, nil)

@@ -20,10 +20,11 @@ const (
 	SchedulePodVersionLabelPrefix = "beta.kmm.node.kubernetes.io/version-schedule-pod"
 	ModuleVersionLabelPrefix      = "kmm.node.kubernetes.io/version-module"
 
-	GCDelayFinalizer  = "kmm.node.kubernetes.io/gc-delay"
-	ModuleFinalizer   = "kmm.node.kubernetes.io/module-finalizer"
-	JobEventFinalizer = "kmm.node.kubernetes.io/job-event-finalizer"
-	BMCFinalizer      = "kmm.node.kubernetes.io/bmc-finalizer"
+	GCDelayFinalizer         = "kmm.node.kubernetes.io/gc-delay"
+	ModuleFinalizer          = "kmm.node.kubernetes.io/module-finalizer"
+	JobEventFinalizer        = "kmm.node.kubernetes.io/job-event-finalizer"
+	BMCFinalizer             = "kmm.node.kubernetes.io/bmc-finalizer"
+	InitramfsModuleFinalizer = "kmm.sigs.x-k8s.io/initramfsmodule"
 
 	// The DRA reconciler holds the Module itself, because ModuleFinalizer is released as soon as no
 	// NMC lists the Module as in use, which says nothing about whether the cleanup has finished.
@@ -46,4 +47,7 @@ const (
 
 	MinOCPMajorForDRA = 4
 	MinOCPMinorForDRA = 21
+
+	MinOCPMajorForInitramfs = 4
+	MinOCPMinorForInitramfs = 22
 )

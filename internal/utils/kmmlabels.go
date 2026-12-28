@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
@@ -71,12 +73,76 @@ func GetNodeWorkerPodVersionLabel(nodeLabels map[string]string, namespace, name 
 	return labelValue, true
 }
 
-func GetKernelModuleReadyNodeLabel(namespace, moduleName string) string {
-	return fmt.Sprintf("kmm.node.kubernetes.io/%s.%s.ready", namespace, moduleName)
+// maxLabelNameLength is the Kubernetes limit for the name segment of a label key.
+const maxLabelNameLength = 63
+
+// moduleLabelHash returns the full SHA-256 hex of "namespace.moduleName". It is
+// the common source of the hashed label encodings used whenever the plain
+// form of a label name would exceed the Kubernetes label name limit. Every
+// caller derives the same encoding for the same inputs.
+func moduleLabelHash(namespace, moduleName string) string {
+	sum := sha256.Sum256([]byte(namespace + "." + moduleName))
+	return hex.EncodeToString(sum[:])
 }
 
+// moduleHashSegments returns the two hex segments shared by the hashed forms
+// of the kernel module readiness labels. Keeping the same split for the ready
+// and version-ready labels lets the NMC label garbage collector map one onto
+// the other without being able to reverse the hash.
+func moduleHashSegments(namespace, moduleName string) (string, string) {
+	hash := moduleLabelHash(namespace, moduleName)
+	return hash[:20], hash[20:45]
+}
+
+// GetKernelModuleReadyNodeLabel returns the scheduling label set on nodes
+// once the module is loaded. The plain <namespace>.<moduleName>.ready form is
+// used whenever it fits the Kubernetes label name limit; longer combinations
+// fall back to a stable two-segment SHA-256 hash so every caller derives the
+// same label. The two dot-separated segments keep the label matching the
+// readiness label regex, which the NMC label garbage collector relies on.
+func GetKernelModuleReadyNodeLabel(namespace, moduleName string) string {
+	name := fmt.Sprintf("%s.%s.ready", namespace, moduleName)
+	if len(name) <= maxLabelNameLength {
+		return "kmm.node.kubernetes.io/" + name
+	}
+	first, second := moduleHashSegments(namespace, moduleName)
+	return "kmm.node.kubernetes.io/" + first + "." + second + ".ready"
+}
+
+// ModuleReadyLabelHashParts returns the two segments of the hashed form of the
+// kernel module ready node label used when namespace and module name together
+// exceed the label name limit.
+func ModuleReadyLabelHashParts(namespace, moduleName string) (string, string) {
+	return moduleHashSegments(namespace, moduleName)
+}
+
+// GetInitramfsModuleReadyNodeLabel returns the scheduling label set after a
+// node has booted a successful InitramfsModule image. The plain
+// initramfs.<namespace>.<name> form is used whenever it fits the Kubernetes
+// label name limit; longer combinations fall back to a stable SHA-256 hash of
+// namespace and module name, so every caller derives the same label for the
+// same InitramfsModule.
+func GetInitramfsModuleReadyNodeLabel(namespace, moduleName string) string {
+	name := fmt.Sprintf("initramfs.%s.%s", namespace, moduleName)
+	if len(name) <= maxLabelNameLength {
+		return "kmm.node.kubernetes.io/" + name
+	}
+	const prefix = "initramfs."
+	return "kmm.node.kubernetes.io/" + prefix + moduleLabelHash(namespace, moduleName)[:maxLabelNameLength-len(prefix)]
+}
+
+// GetKernelModuleVersionReadyNodeLabel returns the version label set on nodes
+// once the module is loaded. The plain <namespace>.<moduleName>.version.ready
+// form is used whenever it fits the Kubernetes label name limit; longer
+// combinations fall back to a stable two-segment SHA-256 hash derived from
+// namespace and module name, matching the segments of the hashed ready label.
 func GetKernelModuleVersionReadyNodeLabel(namespace, moduleName string) string {
-	return fmt.Sprintf("kmm.node.kubernetes.io/%s.%s.version.ready", namespace, moduleName)
+	name := fmt.Sprintf("%s.%s.version.ready", namespace, moduleName)
+	if len(name) <= maxLabelNameLength {
+		return "kmm.node.kubernetes.io/" + name
+	}
+	first, second := moduleHashSegments(namespace, moduleName)
+	return "kmm.node.kubernetes.io/" + first + "." + second + ".version.ready"
 }
 
 func GetDevicePluginNodeLabel(namespace, moduleName string) string {

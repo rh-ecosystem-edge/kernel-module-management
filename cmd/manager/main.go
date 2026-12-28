@@ -247,14 +247,30 @@ func main() {
 		setupLogger.Info("BMC controller is not running on the cluster, since MachineConfig CRD is not provided by MCO")
 	}
 
-	dtkTag, err := kernelOsDtkMapping.InitramfsDTKTag(ctx, mgr.GetAPIReader())
-	if err != nil {
-		cmd.FatalError(setupLogger, err, "unable to determine the initramfs Driver Toolkit tag")
-	}
-	setupLogger.Info("Selected Driver Toolkit tag for initramfs", "tag", dtkTag)
-	irm := controllers.NewInitramfsModuleReconciler(client, micAPI, nodeAPI, mcfgAPI, filterAPI, kernelOsDtkMapping, dtkTag)
-	if err = irm.SetupWithManager(mgr); err != nil {
-		cmd.FatalError(setupLogger, err, "unable to create controller", "name", controllers.InitramfsModuleReconcilerName)
+	if ocpVersion.AtLeast(constants.MinOCPMajorForInitramfs, constants.MinOCPMinorForInitramfs) {
+		initramfsSupported, err := isMachineOSConfigSupported(mgr.GetRESTMapper())
+		if err != nil {
+			cmd.FatalError(setupLogger, err, "failed to check presence of the MachineOSConfig API")
+		}
+		if initramfsSupported {
+			dtkTag, err := kernelOsDtkMapping.InitramfsDTKTag(ctx, mgr.GetAPIReader())
+			if err != nil {
+				cmd.FatalError(setupLogger, err, "unable to determine the initramfs Driver Toolkit tag")
+			}
+			setupLogger.Info("Selected Driver Toolkit tag for initramfs", "tag", dtkTag)
+			irm := controllers.NewInitramfsModuleReconciler(client, micAPI, nodeAPI, mcfgAPI, filterAPI, kernelOsDtkMapping, dtkTag)
+			if err = irm.SetupWithManager(mgr); err != nil {
+				cmd.FatalError(setupLogger, err, "unable to create controller", "name", controllers.InitramfsModuleReconcilerName)
+			}
+		} else {
+			setupLogger.Info("Skipping InitramfsModule controller; MachineOSConfig v1 is not served by the cluster")
+		}
+	} else {
+		setupLogger.Info(
+			fmt.Sprintf("Skipping InitramfsModule controller; requires OpenShift >= %d.%d", constants.MinOCPMajorForInitramfs, constants.MinOCPMinorForInitramfs),
+			"detectedMajor", ocpVersion.Major,
+			"detectedMinor", ocpVersion.Minor,
+		)
 	}
 
 	if managed {
@@ -351,6 +367,23 @@ func isBMCSupported(mapper meta.RESTMapper) (bool, error) {
 		}
 		// Any other error (network, etc.) should be treated as a failure
 		return false, fmt.Errorf("failed to get the MC CRD due to internal error: %v", err)
+	}
+
+	return true, nil
+}
+
+func isMachineOSConfigSupported(mapper meta.RESTMapper) (bool, error) {
+	gk := runtimescheme.GroupKind{
+		Group: "machineconfiguration.openshift.io",
+		Kind:  "MachineOSConfig",
+	}
+
+	_, err := mapper.RESTMapping(gk, "v1")
+	if err != nil {
+		if meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get the MachineOSConfig API due to internal error: %v", err)
 	}
 
 	return true, nil

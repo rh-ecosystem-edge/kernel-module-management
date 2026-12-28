@@ -1967,3 +1967,53 @@ var _ = Describe("addEqualLabels", func() {
 			v1.Node{},
 			[]types.NamespacedName{}))
 })
+
+var _ = Describe("resolveHashedModuleReadyLabels", func() {
+	const longNamespace = "some-really-long-namespace-that-keeps-going-well-beyond-sixty-three-chars"
+	const longModule = "an-equally-long-module-name-that-also-keeps-going-and-going-and-going"
+	longNN := types.NamespacedName{Namespace: longNamespace, Name: longModule}
+	firstSegment, secondSegment := utils.ModuleReadyLabelHashParts(longNamespace, longModule)
+	hashedNN := types.NamespacedName{Namespace: firstSegment, Name: secondSegment}
+	specLabels := map[types.NamespacedName]kmmv1beta1.ModuleConfig{longNN: {ContainerImage: imageFirst}}
+	statusLabels := map[types.NamespacedName]kmmv1beta1.ModuleConfig{longNN: {ContainerImage: imageFirst}}
+
+	It("maps a hashed ready label on the node to the module it belongs to and drops the phantom nsn", func() {
+		node := &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "nmcName",
+				Labels: map[string]string{utils.GetKernelModuleReadyNodeLabel(longNamespace, longModule): ""},
+			},
+		}
+		current := sets.New[types.NamespacedName](hashedNN)
+
+		resolved := resolveHashedModuleReadyLabels(node, specLabels, statusLabels, current)
+
+		Expect(resolved.Has(longNN)).To(BeTrue())
+		Expect(resolved.Has(hashedNN)).To(BeFalse())
+	})
+
+	It("keeps the set unchanged when the hashed ready label is not on the node", func() {
+		node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "nmcName", Labels: map[string]string{}}}
+		current := sets.New[types.NamespacedName](hashedNN)
+
+		resolved := resolveHashedModuleReadyLabels(node, specLabels, statusLabels, current)
+
+		Expect(resolved.Has(longNN)).To(BeFalse())
+		Expect(resolved.Has(hashedNN)).To(BeTrue())
+	})
+
+	It("keeps the phantom nsn when the module is not in spec or status", func() {
+		node := &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "nmcName",
+				Labels: map[string]string{utils.GetKernelModuleReadyNodeLabel(longNamespace, longModule): ""},
+			},
+		}
+		empty := map[types.NamespacedName]kmmv1beta1.ModuleConfig{}
+
+		resolved := resolveHashedModuleReadyLabels(node, empty, empty, sets.New[types.NamespacedName](hashedNN))
+
+		Expect(resolved.Has(longNN)).To(BeFalse())
+		Expect(resolved.Has(hashedNN)).To(BeTrue())
+	})
+})

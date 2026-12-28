@@ -601,6 +601,32 @@ func (h *nmcReconcilerHelperImpl) SyncStatus(ctx context.Context, nmcObj *kmmv1b
 	return errors.Join(errs...)
 }
 
+// resolveHashedModuleReadyLabels maps the hashed encoding of the kernel
+// module ready node label back to the module it stands for. The regex parser
+// used by the label preparation helper sees a hashed label as belonging to a
+// module named after the hash, which matches nothing in spec or status, so a
+// module whose label is set in the hashed form would otherwise be reported as
+// missing (and the label re-applied, or garbage-collected, forever). Every
+// candidate module in spec or status is checked against its own encoding
+// instead of being parsed.
+func resolveHashedModuleReadyLabels(node *v1.Node, specLabels, statusLabels map[types.NamespacedName]kmmv1beta1.ModuleConfig, nodeModuleReadyLabels sets.Set[types.NamespacedName]) sets.Set[types.NamespacedName] {
+	resolve := func(nsn types.NamespacedName) {
+		first, second := utils.ModuleReadyLabelHashParts(nsn.Namespace, nsn.Name)
+		phantom := types.NamespacedName{Namespace: first, Name: second}
+		if _, ok := node.Labels[utils.GetKernelModuleReadyNodeLabel(nsn.Namespace, nsn.Name)]; ok {
+			nodeModuleReadyLabels.Insert(nsn)
+			nodeModuleReadyLabels.Delete(phantom)
+		}
+	}
+	for nsn := range specLabels {
+		resolve(nsn)
+	}
+	for nsn := range statusLabels {
+		resolve(nsn)
+	}
+	return nodeModuleReadyLabels
+}
+
 func (h *nmcReconcilerHelperImpl) UpdateNodeLabels(ctx context.Context, nmc *kmmv1beta1.NodeModulesConfig, node *v1.Node) ([]types.NamespacedName, []types.NamespacedName, error) {
 
 	// get all the kernel module ready labels of the node
@@ -612,6 +638,12 @@ func (h *nmcReconcilerHelperImpl) UpdateNodeLabels(ctx context.Context, nmc *kmm
 
 	// get status labels and their config
 	statusLabels := h.lph.getStatusLabelsAndTheirConfigs(nmc)
+
+	// hashed ready labels (used when namespace and module name together
+	// exceed the label name limit) are not recognized by the regex parser
+	// as belonging to the module they stand for; resolve them so a node
+	// that already carries one is not reported as missing the label.
+	nodeModuleReadyLabels = resolveHashedModuleReadyLabels(node, specLabels, statusLabels, nodeModuleReadyLabels)
 
 	// get the versions per the name/namespace of the module
 	statusVersions := h.lph.getStatusVersions(nmc)

@@ -11,6 +11,11 @@ var _ = Describe("GetModuleReadyAndDevicePluginReadyLabels", func() {
 		Expect(res).To(Equal("kmm.node.kubernetes.io/some-namespace.some-module.ready"))
 	})
 
+	It("initramfs module ready label", func() {
+		res := GetInitramfsModuleReadyNodeLabel("some-namespace", "some-module")
+		Expect(res).To(Equal("kmm.node.kubernetes.io/initramfs.some-namespace.some-module"))
+	})
+
 	It("device-plugin ready label", func() {
 		res := GetDevicePluginNodeLabel("some-namespace", "some-module")
 		Expect(res).To(Equal("kmm.node.kubernetes.io/some-namespace.some-module.device-plugin-ready"))

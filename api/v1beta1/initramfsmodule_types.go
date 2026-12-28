@@ -96,12 +96,19 @@ type InitramfsNodeStatus struct {
 type InitramfsModuleStatus struct {
 	// +optional
 	Nodes []InitramfsNodeStatus `json:"nodes,omitempty"`
+
+	// SuccessfulImagePullSpecs contains image pull specs that the Machine Config
+	// Operator has successfully built for this InitramfsModule. Keeping older
+	// successful images lets nodes remain ready while a newer image rolls out.
+	// +optional
+	SuccessfulImagePullSpecs []string `json:"successfulImagePullSpecs,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
 // InitramfsModule describes OOT kernel modules to include in initramfs.
+// This feature requires OpenShift 4.22 or later with MachineOSConfig v1.
 // +kubebuilder:resource:path=initramfsmodules,scope=Namespaced,shortName=irm
 // +operator-sdk:csv:customresourcedefinitions:displayName="Initramfs Module"
 type InitramfsModule struct {
