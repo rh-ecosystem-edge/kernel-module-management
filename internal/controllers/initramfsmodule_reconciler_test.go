@@ -33,9 +33,10 @@ import (
 )
 
 const (
-	irmName   = "nic"
-	irmNS     = "ns"
-	imageRepo = "registry.example.com/kmods/nic:v1"
+	irmName     = "nic"
+	irmNS       = "ns"
+	imageRepo   = "registry.example.com/kmods/nic:v1"
+	osImageRepo = "image-registry.openshift-image-registry.svc:5000/openshift-machine-config-operator/kmm-initramfs:"
 )
 
 var (
@@ -722,11 +723,10 @@ var _ = Describe("initramfs MachineConfigPool and MachineOSConfig", func() {
 		Expect(actual.Spec.Containerfile).To(HaveLen(1))
 		Expect(actual.Spec.Containerfile[0].ContainerfileArch).To(Equal(mcfgv1.NoArch))
 		Expect(actual.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + kernelImage + " AS kmod\n"))
-		expectedSpec := expectedInitramfsMachineOSConfigSpec("")
+		expectedSpec := expectedInitramfsMachineOSConfigSpec(osImageRepo + kernelVersion)
 		if exists {
 			Expect(actual.UID).To(Equal(existing.UID))
 			Expect(actual.Annotations).To(HaveKeyWithValue("keep", "yes"))
-			expectedSpec.RenderedImagePushSpec = existing.Spec.RenderedImagePushSpec
 		}
 		actualSpec := actual.Spec
 		actualSpec.Containerfile = nil
@@ -907,13 +907,12 @@ var _ = Describe("InitramfsModuleReconciler resource integration", func() {
 			Expect(mosc.Spec.Containerfile[0].ContainerfileArch).To(Equal(mcfgv1.NoArch))
 			Expect(mosc.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + targetImage + " AS kmod\n"))
 			Expect(mosc.Spec.Containerfile[0].Content).To(ContainSubstring("kv='" + targetKernel + "'"))
-			expectedSpec := expectedInitramfsMachineOSConfigSpec("")
+			expectedSpec := expectedInitramfsMachineOSConfigSpec(osImageRepo + "6.2.0-debug")
 			if exists {
 				Expect(pool.UID).To(Equal(poolBefore.UID))
 				Expect(pool.Annotations).To(HaveKeyWithValue("keep", "yes"))
 				Expect(mosc.UID).To(Equal(moscBefore.UID))
 				Expect(mosc.Annotations).To(HaveKeyWithValue("keep", "yes"))
-				expectedSpec.RenderedImagePushSpec = moscBefore.Spec.RenderedImagePushSpec
 			}
 			actualSpec := mosc.Spec
 			actualSpec.Containerfile = nil
@@ -1059,6 +1058,8 @@ var _ = Describe("InitramfsModule Driver Toolkit events", func() {
 
 func expectedInitramfsMachineOSConfigSpec(pushSpec string) mcfgv1.MachineOSConfigSpec {
 	return mcfgv1.MachineOSConfigSpec{
+		MachineConfigPool:   mcfgv1.MachineConfigPoolReference{Name: mcfg.InitramfsPoolName},
+		ImageBuilder:        mcfgv1.MachineOSImageBuilder{ImageBuilderType: mcfgv1.JobBuilder},
 		BaseImagePullSecret: &mcfgv1.ImageSecretObjectReference{Name: mcfg.InitramfsPullSecretName},
 		RenderedImagePushSecret: mcfgv1.ImageSecretObjectReference{
 			Name: constants.BuilderDockercfgPrefix + "mco",

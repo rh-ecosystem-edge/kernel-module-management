@@ -287,20 +287,20 @@ var _ = Describe("generateInitramfsContainerfile", func() {
 		Expect(again).To(Equal(content))
 	})
 
-	It("renders the requested module names for add_drivers", func() {
+	It("configures dracut to load the requested modules early with force_drivers", func() {
 		irm.Spec.ModuleNames = []string{"simple-kmod", "extra_driver"}
 		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(content).To(ContainSubstring(`printf '%s\n' 'extra_driver' 'simple_kmod' > /tmp/kmm/names`))
-		Expect(content).To(ContainSubstring("add_drivers"))
-		Expect(content).NotTo(ContainSubstring("force_drivers"))
+		Expect(content).To(ContainSubstring(`printf 'force_drivers+=" %s"\n' "$drivers" > /usr/lib/dracut/dracut.conf.d/99-kmm-initramfs.conf`))
+		Expect(content).NotTo(ContainSubstring("add_drivers"))
 		Expect(content).NotTo(ContainSubstring("omit_drivers"))
 	})
 
-	It("rebuilds initramfs for the extracted kernel and ends with an OSTree commit", func() {
+	It("rebuilds the RHCOS boot initramfs for the selected kernel before the OSTree commit", func() {
 		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(content).To(ContainSubstring("dracut --force --no-hostonly --kver \"$kv\""))
+		Expect(content).To(ContainSubstring(`dracut --force --no-hostonly --tmpdir /tmp --kver "$kv" "/usr/lib/modules/$kv/initramfs.img"`))
 		Expect(strings.TrimSpace(content)).To(HaveSuffix("ostree container commit"))
 		Expect(content).NotTo(ContainSubstring("uname"))
 	})
@@ -324,6 +324,7 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 	const (
 		pullSecretName = "base-pull-secret"
 		pushSecretName = "rendered-push-secret"
+		osImage        = "image-registry.openshift-image-registry.svc:5000/openshift-machine-config-operator/kmm-initramfs:"
 	)
 	var (
 		mcfgAPI MCFG
@@ -384,7 +385,7 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		Expect(pool.Spec.NodeSelector.MatchLabels).To(Equal(irm.Spec.Selector))
 	})
 
-	It("stamps the MachineOSConfig and sets the Containerfile and secret references", func() {
+	It("configures the pool, Job builder, and OS image with a normalized kernel tag", func() {
 		mosc := &mcfgv1.MachineOSConfig{}
 		image := initramfsTestImage + "-rt"
 		kernelVersion := initramfsTestKernel + "+rt"
@@ -395,6 +396,9 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 			InitramfsModuleNamespaceAnnotation: irm.Namespace,
 			InitramfsModuleNameAnnotation:      irm.Name,
 		}))
+		Expect(mosc.Spec.MachineConfigPool.Name).To(Equal(InitramfsPoolName))
+		Expect(mosc.Spec.ImageBuilder.ImageBuilderType).To(Equal(mcfgv1.JobBuilder))
+		Expect(mosc.Spec.RenderedImagePushSpec).To(Equal(mcfgv1.ImageTagFormat(osImage + initramfsTestKernel + "-rt")))
 		Expect(mosc.Spec.Containerfile).To(HaveLen(1))
 		Expect(mosc.Spec.Containerfile[0].ContainerfileArch).To(Equal(mcfgv1.NoArch))
 		Expect(mosc.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + image + " AS kmod\n"))
@@ -403,14 +407,25 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		Expect(mosc.Spec.RenderedImagePushSecret).To(Equal(mcfgv1.ImageSecretObjectReference{Name: pushSecretName}))
 	})
 
-	It("replaces the Containerfile and preserves other MachineOSConfig fields on repeated updates", func() {
+	It("keeps the OS image tag when the kmod tag changes for the same kernel", func() {
+		mosc := &mcfgv1.MachineOSConfig{}
+		Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, initramfsTestImage, initramfsTestKernel, pullSecretName, pushSecretName)).To(Succeed())
+		pushSpec := mosc.Spec.RenderedImagePushSpec
+		newImage := "quay.io/yshnaidm/simple-kmod:dracut-v3-" + initramfsTestKernel
+		Expect(mcfgAPI.UpdateInitramfsMachineOSConfig(mosc, irm, newImage, initramfsTestKernel, pullSecretName, pushSecretName)).To(Succeed())
+
+		Expect(mosc.Spec.Containerfile[0].Content).To(HavePrefix("FROM " + newImage + " AS kmod\n"))
+		Expect(mosc.Spec.RenderedImagePushSpec).To(Equal(pushSpec))
+	})
+
+	It("updates the MachineOSConfig idempotently and preserves unrelated metadata", func() {
 		mosc := &mcfgv1.MachineOSConfig{
 			ObjectMeta: metav1.ObjectMeta{
 				Labels:      map[string]string{"keep": "yes"},
 				Annotations: map[string]string{"keep": "yes"},
 			},
 			Spec: mcfgv1.MachineOSConfigSpec{
-				MachineConfigPool:       mcfgv1.MachineConfigPoolReference{Name: InitramfsPoolName},
+				MachineConfigPool:       mcfgv1.MachineConfigPoolReference{Name: "previous-pool"},
 				RenderedImagePushSpec:   "registry.example.com/os:existing",
 				Containerfile:           []mcfgv1.MachineOSContainerfile{{Content: "FROM configs AS final"}},
 				BaseImagePullSecret:     &mcfgv1.ImageSecretObjectReference{Name: "previous-pull-secret"},
@@ -420,6 +435,9 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		expected := mosc.DeepCopy()
 		expected.Annotations[InitramfsModuleNamespaceAnnotation] = irm.Namespace
 		expected.Annotations[InitramfsModuleNameAnnotation] = irm.Name
+		expected.Spec.MachineConfigPool = mcfgv1.MachineConfigPoolReference{Name: InitramfsPoolName}
+		expected.Spec.ImageBuilder = mcfgv1.MachineOSImageBuilder{ImageBuilderType: mcfgv1.JobBuilder}
+		expected.Spec.RenderedImagePushSpec = mcfgv1.ImageTagFormat(osImage + initramfsTestKernel)
 		content, err := generateInitramfsContainerfile(irm, initramfsTestImage, initramfsTestKernel)
 		Expect(err).NotTo(HaveOccurred())
 		expected.Spec.Containerfile = []mcfgv1.MachineOSContainerfile{{ContainerfileArch: mcfgv1.NoArch, Content: content}}

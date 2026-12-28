@@ -31,6 +31,7 @@ const (
 	InitramfsMachineOSConfigName = "kmm-initramfs"
 	InitramfsPullSecretName      = "kmm-initramfs-pull"
 	MachineConfigOperatorNS      = "openshift-machine-config-operator"
+	initramfsOSImage             = "image-registry.openshift-image-registry.svc:5000/" + MachineConfigOperatorNS + "/" + InitramfsMachineOSConfigName
 
 	InitramfsNodeRoleLabel             = "node-role.kubernetes.io/initramfs"
 	machineConfigRoleLabel             = "machineconfiguration.openshift.io/role"
@@ -345,7 +346,11 @@ func (m *mcfgImpl) UpdateInitramfsMachineOSConfig(
 	if err != nil {
 		return err
 	}
+
 	setInitramfsStamp(mosc, irm)
+	mosc.Spec.MachineConfigPool = mcfgv1.MachineConfigPoolReference{Name: InitramfsPoolName}
+	mosc.Spec.ImageBuilder = mcfgv1.MachineOSImageBuilder{ImageBuilderType: mcfgv1.JobBuilder}
+	mosc.Spec.RenderedImagePushSpec = mcfgv1.ImageTagFormat(initramfsOSImage + ":" + strings.ReplaceAll(kernelVersion, "+", "-"))
 	mosc.Spec.Containerfile = []mcfgv1.MachineOSContainerfile{{
 		ContainerfileArch: mcfgv1.NoArch,
 		Content:           content,
