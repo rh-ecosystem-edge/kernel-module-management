@@ -112,7 +112,7 @@ Read `config.openshift.io/v1` `Infrastructure` `cluster`, field `status.controlP
 
 Create or patch `ModuleImagesConfig` named `irm-<initramfsmodule name>` in the CR namespace, owned by the CR. The image entry uses the suffixed reference above, plus `spec.build`, `spec.sign`, `spec.imageRepoSecret`, and `spec.dirName` when set. Signing uses the existing sign build. The reconciler does not write `MachineOSConfig` until that image's status is `Exists`. A missing image with `spec.build` unset stays `Progressing` reason `ImageNotReady`. The pool and its node labels are already in place. [Codebase: internal/mic/mic.go]
 
-Before writing the Containerfile, the reconciler resolves that image's manifest digest with the pull secret from §4.5. The `FROM` line is pinned to `@sha256:<digest>`. If the digest cannot be resolved, reason `ImageNotReady` and do not write `MachineOSConfig`.
+The reconciler uses the same kernel-specific image reference as `ModuleImagesConfig` in the Containerfile's `FROM` line. The Machine Config Operator pulls the kmod image using the secret from §4.5.
 
 ### Pool membership
 
@@ -143,9 +143,9 @@ A second `InitramfsModule` in the cluster is rejected by the validating webhook.
 
 `spec.renderedImagePushSpec` is:
 
-`image-registry.openshift-image-registry.svc:5000/openshift-machine-config-operator/kmm-initramfs:<tagKernel>-<digest12>`
+`image-registry.openshift-image-registry.svc:5000/openshift-machine-config-operator/kmm-initramfs:<tagKernel>`
 
-`<tagKernel>` is the selected kernel with every `+` replaced by `-`. `<digest12>` is the first 12 hex characters of the pinned kmod digest. A new kmod digest changes the push spec, so the Machine Config Operator starts a new build.
+`<tagKernel>` is the selected kernel with every `+` replaced by `-`. For a new kmod revision on the same kernel, change the tag in `spec.containerImage`. This updates the Containerfile while keeping the OS image push spec unchanged. Overwriting the existing kmod tag in the registry alone does not trigger a rebuild.
 
 `spec.renderedImagePushSecret.name` and `spec.baseImagePullSecret.name` are the secrets in §4.5.
 
@@ -158,7 +158,7 @@ The last stage is `FROM configs AS final`. The kmod image is an earlier stage be
 `dirName` defaults to `/opt` when empty. `firmwarePath` is omitted from the Containerfile when empty.
 
 ```dockerfile
-FROM <kmod-image>@sha256:<digest> AS kmod
+FROM <spec.containerImage>-<tagKernel> AS kmod
 FROM configs AS final
 COPY --from=kmod <dirName>/lib/modules/ /tmp/kmm/modules/
 COPY --from=kmod <firmwarePath>/ /lib/firmware/updates/<kernel>/
@@ -184,9 +184,11 @@ RUN set -eu; \
       '$1=="softdep" && $2 ~ allow { for (i=3;i<=NF;i++) if ($i!="pre:" && $i!="post:") print $i }' \
       "/lib/modules/$kv/modules.softdep" >> /tmp/kmm/names; \
   fi; \
-  { echo "add_drivers+=\" $(sort -u /tmp/kmm/names | tr '\n' ' ')\""; \
-  } > /usr/lib/dracut/dracut.conf.d/99-kmm-initramfs.conf; \
-  dracut --force --no-hostonly --kver "$kv"; \
+  sort -u /tmp/kmm/names > /tmp/kmm/add; \
+  drivers=$(tr '\n' ' ' < /tmp/kmm/add); \
+  mkdir -p /usr/lib/dracut/dracut.conf.d; \
+  printf 'force_drivers+=" %s"\n' "$drivers" > /usr/lib/dracut/dracut.conf.d/99-kmm-initramfs.conf; \
+  dracut --force --no-hostonly --tmpdir /tmp --kver "$kv" "/usr/lib/modules/$kv/initramfs.img"; \
   ostree container commit
 ```
 
@@ -199,19 +201,19 @@ module, including its filename and compression suffix (`ice.ko`,
 `ice.ko.xz`, `ice.ko.gz`, or `ice.ko.zst`). The `cp -f` in the Containerfile
 then overwrites the stock file in the `configs` stage before `depmod` runs;
 copying an uncompressed `ice.ko` beside a compressed `ice.ko.xz` is not a
-replacement. The generated configuration contains `add_drivers+=" ice "`, and
-`dracut --force --no-hostonly --kver` packages that assembled module tree.
+replacement. The generated configuration contains `force_drivers+=" ice "`, and
+dracut packages the assembled module tree.
 The overwrite is the exclusion mechanism for the stock file; no separate
-`omit_drivers` configuration is needed. `add_drivers` alone does not exclude
+`omit_drivers` configuration is needed. `force_drivers` alone does not exclude
 a different module, and `ice_enh.ko` must not be treated as a replacement for
 `ice.ko` by this design. Supporting that different-name replacement would
 require an explicit exclusion or alias mechanism that is outside this API.
 
-When `spec.firmwarePath` is set, the kmod image stores each firmware file at `<firmwarePath>/<firmware-string>`. `<firmware-string>` is the module's `firmware` modinfo value. For `firmware: intel/ice/ddp/ice.pkg`, the image contains `<firmwarePath>/intel/ice/ddp/ice.pkg`. The `COPY` places that directory at `/lib/firmware/updates/<kernel>/`, so the file lands at `/lib/firmware/updates/<kernel>/intel/ice/ddp/ice.pkg`. `<kernel>` is the kernel selected above, and the script passes that same version to `dracut --kver`. On RHCOS `/lib` and `/usr/lib` are the same directory. Dracut searches `/lib/firmware/updates/<kernel>` first. The OOT module is one dracut installs, through `add_drivers` or its generic set, so dracut reads the module's `firmware` modinfo and copies each named file into the initramfs at that path. The running kernel opens the same path. [User]
+When `spec.firmwarePath` is set, the kmod image stores each firmware file at `<firmwarePath>/<firmware-string>`. `<firmware-string>` is the module's `firmware` modinfo value. For `firmware: intel/ice/ddp/ice.pkg`, the image contains `<firmwarePath>/intel/ice/ddp/ice.pkg`. The `COPY` places that directory at `/lib/firmware/updates/<kernel>/`, so the file lands at `/lib/firmware/updates/<kernel>/intel/ice/ddp/ice.pkg`. `<kernel>` is the kernel selected above, and the script passes that same version to `dracut --kver`. On RHCOS `/lib` and `/usr/lib` are the same directory. Dracut searches `/lib/firmware/updates/<kernel>` first. When dracut installs the OOT module, it reads the module's `firmware` modinfo and copies each named file into the initramfs at that path. The running kernel opens the same path. [User]
 
-`depmod -a` and `dracut --kver` take the image kernel because the Buildah container's `uname -r` is the kernel of the node running the Job, not the kernel tree in the RHCOS image. `dracut --force --no-hostonly --kver "$kv"` followed by `ostree container commit` is the initramfs the node boots. A node booted that image and loaded the out-of-tree module from the initramfs. The Containerfile ends with `ostree container commit` on OpenShift 4.22 and later. [User]
+The build passes the RHCOS image's kernel version to `depmod -a` and `dracut --kver` because `uname -r` inside Buildah reports the kernel of the node running the Job. Dracut writes directly to `/usr/lib/modules/$kv/initramfs.img`, the file RHCOS uses for boot. Leaving the output path implicit can place the rebuilt archive under `/boot` and leave the original initramfs in use. The Containerfile ends with `ostree container commit` on OpenShift 4.22 and later. [User]
 
-The controller renders the selected kernel into `kv=` when it writes the Containerfile. `<kernel>` in the firmware `COPY` is that same string. The script fails the build when `/lib/modules` does not contain exactly one directory, or when that directory name differs from `kv`. The kmod image supplies the module files and does not supply this version. Each `.ko` is copied to the same relative path under `/lib/modules/<kernel>/`. `add_drivers` contains `spec.moduleNames`, `spec.addDrivers`, and the `pre:` / `post:` names from `modules.softdep` lines for those `moduleNames`. Dracut's `instmods` then installs hard dependencies from `modules.dep` for every `add_drivers` name. Soft dependencies are the names the script added. The operator does not list either set. [PRD: FR-10] [Research: dracut inclusion]
+The controller renders the selected kernel into `kv=` when it writes the Containerfile. `<kernel>` in the firmware `COPY` is that same string. The script fails the build when `/lib/modules` does not contain exactly one directory, or when that directory name differs from `kv`. The kmod image supplies the module files and does not supply this version. Each `.ko` is copied to the same relative path under `/lib/modules/<kernel>/`. The script combines the requested driver names with the `pre:` and `post:` names from matching `modules.softdep` entries. It sorts the list, removes duplicates, and writes it to `force_drivers`. Dracut's `instmods` installs hard dependencies from `modules.dep`. [PRD: FR-10] [Research: dracut inclusion]
 
 Validation for the replacement case must use an image containing both the
 stock RHCOS tree and the OOT replacement. For the `ice` example, the build
@@ -225,7 +227,7 @@ target device is bound to `ice`, not to identify which build was loaded. A
 test using `ice_enh.ko` against stock `ice.ko` is a negative compatibility
 test: it must not be reported as a supported replacement.
 
-`add_drivers` is used so a module outside dracut's generic directory set is still installed. `force_drivers` is not written. `force_drivers` also loads the module in the pre-udev hook, which can bind a device before udev when a second driver matches it. [Research: force_drivers]
+`force_drivers` includes the listed modules in the initramfs and adds `rd.driver.pre` entries so dracut attempts to load them with `modprobe` before udev starts. This also covers modules without hardware aliases. Early loading can affect which driver binds to a device when several drivers match it. [Research: force_drivers]
 
 ### Status and the scheduling label
 
@@ -272,7 +274,7 @@ No database schema. The stored objects are Kubernetes resources.
 New field:
 
 ```go
-// AddDrivers are extra dracut add_drivers names, without .ko.
+// AddDrivers lists extra drivers to load early, without .ko.
 // +optional
 // +listType=set
 // +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_-]+$`
@@ -316,7 +318,7 @@ spec:
     name: ice-pull
 ```
 
-For kernel `5.14.0-427.13.1.el9_4.x86_64`, the `ModuleImagesConfig` image is `quay.example/kmods/ice:built-5.14.0-427.13.1.el9_4.x86_64`. The rendered `MachineOSConfig` push spec ends in `kmm-initramfs:5.14.0-427.13.1.el9_4.x86_64-<digest12>`. The kmod image contains the OOT `ice` module at exactly the same module path, filename, and compression suffix as the stock `ice` module; the Containerfile replaces that file before running `depmod`. With modinfo `firmware: intel/ice/ddp/ice.pkg`, the kmod image also contains `/firmware/intel/ice/ddp/ice.pkg` and the Containerfile copies `/firmware/` to `/lib/firmware/updates/5.14.0-427.13.1.el9_4.x86_64/`.
+For kernel `5.14.0-427.13.1.el9_4.x86_64`, the `ModuleImagesConfig` image is `quay.example/kmods/ice:built-5.14.0-427.13.1.el9_4.x86_64`. The rendered `MachineOSConfig` push spec ends in `kmm-initramfs:5.14.0-427.13.1.el9_4.x86_64`. The kmod image contains the OOT `ice` module at exactly the same module path, filename, and compression suffix as the stock `ice` module. The Containerfile replaces that file before running `depmod`. With modinfo `firmware: intel/ice/ddp/ice.pkg`, the kmod image also contains `/firmware/intel/ice/ddp/ice.pkg` and the Containerfile copies `/firmware/` to `/lib/firmware/updates/5.14.0-427.13.1.el9_4.x86_64/`.
 
 Validation:
 
@@ -336,7 +338,7 @@ The controller's 20 second requeue runs only while `KernelsForOS` is empty or th
 
 The in-memory map is the map KMM already keeps. No extra etcd object is written per node beyond the existing node label and the CR status entry.
 
-Each successful kernel pushes one tag under `openshift-machine-config-operator/kmm-initramfs`. This design does not delete older tags. Registry pruning stays with the cluster image pruner.
+KMM sets the kernel tag in `spec.renderedImagePushSpec` under `openshift-machine-config-operator/kmm-initramfs`. The cluster image pruner handles older tags.
 
 ## 4.5 Security Considerations
 
@@ -348,7 +350,7 @@ The reconciler must not log secret data.
 
 Workers pull the layered image with the existing `machine-os-puller` ServiceAccount. They do not use the push secret. [Research: Node pull] [User]
 
-`moduleNames` and `addDrivers` are restricted to the CRD pattern before they are written into the shell script. `dirName` and `firmwarePath` must be absolute paths without `..`. The image reference in `FROM` is the digest the controller resolved, not a shell expansion of `spec.containerImage`.
+`moduleNames` and `addDrivers` are restricted to the CRD pattern before they are written into the shell script. `dirName` and `firmwarePath` must be absolute paths without `..`. The controller constructs the `FROM` reference from `spec.containerImage` and the normalized kernel version.
 
 Any subject who can create `InitramfsModule` can move worker nodes into this pool. That is the same cluster-wide effect as creating a `Module` that loads a kernel module on selected nodes. The new privilege is read of the cluster pull secret and write of one docker config secret in the Machine Config Operator namespace.
 
@@ -392,7 +394,7 @@ No new tenant boundary. The operator process can read the cluster pull secret. T
 
 ## 4.8 Extensibility / Future-Proofing
 
-`spec.build` and `spec.sign` are the shared `Module` types, so a new build argument applies here without a second API. `moduleNames` and `addDrivers` are lists. `KernelsForOS` is the lookup this flow needs; callers of `GetImage` stay as they are. A hub wrapper would be a new API and is outside this design. Changing early-boot load behavior would mean writing `force_drivers` in the Containerfile; this design does not add a field for that.
+`spec.build` and `spec.sign` are the shared `Module` types, so a new build argument applies here without a second API. `moduleNames` and `addDrivers` are lists. `KernelsForOS` is the lookup this flow needs; callers of `GetImage` stay as they are. A hub wrapper would be a new API and is outside this design. The Containerfile uses `force_drivers` for early loading without a separate API field.
 
 # 5. Interface Changes
 
@@ -406,7 +408,7 @@ Namespaced CR `InitramfsModule` (`irm`) in `kmm.sigs.x-k8s.io/v1beta1`. Create, 
 
 **Requirements:** FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, NFR-2
 
-Fields in §4.2 and §4.3. Empty `selector` targets workers and labels them `node-role.kubernetes.io/initramfs`. A set selector is the pool node selector. `containerImage` is `<repository>:<partialTag>`. The kmod image tag must be that partial tag, then `-`, then the kernel the image was built for, with every `+` in the kernel replaced by `-`. The image does not contain a kernel-version file. `build` and `sign` use `ModuleImagesConfig` and `ModuleBuildSignConfig`. `firmwarePath` is the kmod-image directory copied to `/lib/firmware/updates/<kernel>/`. `addDrivers` is the dracut `add_drivers` name list. In-tree modules replaced by requested OOT modules are not configured through a separate omit field. Rollback is performed by deselection or CR deletion.
+Fields in §4.2 and §4.3. Empty `selector` targets workers and labels them `node-role.kubernetes.io/initramfs`. A set selector is the pool node selector. `containerImage` is `<repository>:<partialTag>`. The kmod image tag must be that partial tag, then `-`, then the kernel the image was built for, with every `+` in the kernel replaced by `-`. The image does not contain a kernel-version file. `build` and `sign` use `ModuleImagesConfig` and `ModuleBuildSignConfig`. `firmwarePath` is the kmod-image directory copied to `/lib/firmware/updates/<kernel>/`. `addDrivers` supplies extra names for `force_drivers`. In-tree modules replaced by requested OOT modules are not configured through a separate omit field. Rollback is performed by deselection or CR deletion.
 
 ## IC-3: InitramfsModule status
 
@@ -452,9 +454,9 @@ Deleting the CR deletes `MachineOSConfig` and pool `kmm-initramfs` and removes b
 
 **Read `KERNEL_VERSION` from `driver-toolkit:latest` before any node boots.** The driver-toolkit image contains that JSON, and the in-memory map cannot answer until some node is running the kernel. Rejected for the controller's lookup. The upgrade path waits until a control-plane node boots the new kernel and the map has the entry, and it requeues every 20 seconds until then. The Containerfile compares the RHCOS `/lib/modules` directory with the selected kernel rendered into the script. The kmod image tag carries that kernel, with every `+` replaced by `-`, and the image does not contain a kernel-version file. [Locked: D4] [Locked: D5] [Research: Recommended Approach] [User]
 
-**Inspect Job parses `modules.dep` and `modules.softdep`.** That Job exists for the on-node design and is not called by the reconciler. Rejected here. The Containerfile runs `depmod` on the assembled tree and reads `modules.softdep` in the same `RUN`. Dracut installs hard dependencies of `add_drivers` from `modules.dep`. [Codebase: internal/pod/inspectjob.go]
+**Inspect Job parses `modules.dep` and `modules.softdep`.** That Job exists for the on-node design and is not called by the reconciler. Rejected here. The Containerfile runs `depmod` on the assembled tree and reads `modules.softdep` in the same `RUN`. Dracut installs hard dependencies of the listed drivers from `modules.dep`. [Codebase: internal/pod/inspectjob.go]
 
-**`force_drivers` for every OOT name.** Installing a name that dracut already selected does not duplicate the file. It also writes `rd.driver.pre`, and the pre-udev hook `modprobe`s that name before udev. A driver that registers with the PCI or USB bus can then bind a device before another matching driver is loaded. A driver that probes only inside its init function can miss a device that appears later. Rejected. `add_drivers` installs the module and leaves load time to udev. [Research: force_drivers]
+**Use `add_drivers` alone.** This includes the module in the initramfs but leaves loading to udev or another trigger. A module such as `simple-kmod` has no hardware alias to trigger loading. The design uses `force_drivers` to request an early load for each listed module. [Research: force_drivers]
 
 **One pool per `InitramfsModule`.** `MachineOSConfig` allows one object per pool, and the name must equal the pool name. The flow names a single pool, `kmm-initramfs`. A second CR cannot target a different selector with that object. Rejected. The webhook rejects the second CR.
 

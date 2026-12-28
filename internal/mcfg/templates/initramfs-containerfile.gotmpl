@@ -30,6 +30,6 @@ RUN set -eu; \
   sort -u /tmp/kmm/names > /tmp/kmm/add; \
   drivers=$(tr '\n' ' ' < /tmp/kmm/add); \
   mkdir -p /usr/lib/dracut/dracut.conf.d; \
-  printf 'add_drivers+=" %s"\n' "$drivers" > /usr/lib/dracut/dracut.conf.d/99-kmm-initramfs.conf; \
-  dracut --force --no-hostonly --kver "$kv"; \
+  printf 'force_drivers+=" %s"\n' "$drivers" > /usr/lib/dracut/dracut.conf.d/99-kmm-initramfs.conf; \
+  dracut --force --no-hostonly --tmpdir /tmp --kver "$kv" "/usr/lib/modules/$kv/initramfs.img"; \
   ostree container commit
