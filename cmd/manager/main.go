@@ -247,6 +247,16 @@ func main() {
 		setupLogger.Info("BMC controller is not running on the cluster, since MachineConfig CRD is not provided by MCO")
 	}
 
+	dtkTag, err := kernelOsDtkMapping.InitramfsDTKTag(ctx, mgr.GetAPIReader())
+	if err != nil {
+		cmd.FatalError(setupLogger, err, "unable to determine the initramfs Driver Toolkit tag")
+	}
+	setupLogger.Info("Selected Driver Toolkit tag for initramfs", "tag", dtkTag)
+	irm := controllers.NewInitramfsModuleReconciler(client, micAPI, nodeAPI, mcfgAPI, filterAPI, kernelOsDtkMapping, dtkTag)
+	if err = irm.SetupWithManager(mgr); err != nil {
+		cmd.FatalError(setupLogger, err, "unable to create controller", "name", controllers.InitramfsModuleReconcilerName)
+	}
+
 	if managed {
 		setupLogger.Info("Starting as managed")
 
