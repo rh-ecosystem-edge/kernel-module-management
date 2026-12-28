@@ -10,6 +10,7 @@ resources:
 - ../prometheus
 - ../webhook
 - ../webhook-server
+- ../network-policy
 
 patches:
 - target:
@@ -25,3 +26,18 @@ patches:
     - op: add
       path: /spec/template/spec/containers/0/args/-
       value: --enable-preflightvalidation
+# The ServiceMonitor in this installation uses OpenShift's platform Prometheus.
+- target:
+    kind: NetworkPolicy
+    name: controller
+  patch: |-
+    - op: replace
+      path: /spec/ingress
+      value:
+      - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+        ports:
+        - protocol: TCP
+          port: 8443
