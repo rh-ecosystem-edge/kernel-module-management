@@ -18,7 +18,6 @@ package controllers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,7 +29,6 @@ import (
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/filter"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mic"
-	"github.com/rh-ecosystem-edge/kernel-module-management/internal/node"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/syncronizedmap"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/utils"
 	v1 "k8s.io/api/core/v1"
@@ -47,8 +45,6 @@ import (
 
 const InitramfsModuleReconcilerName = "InitramfsModuleReconciler"
 
-const workerNodeLabelKey = "node-role.kubernetes.io/worker"
-
 const targetKernelRetry = 20 * time.Second
 
 type initramfsModuleReconciler struct {
@@ -60,14 +56,13 @@ type initramfsModuleReconciler struct {
 func NewInitramfsModuleReconciler(
 	client client.Client,
 	micAPI mic.MIC,
-	nodeAPI node.Node,
 	mcfgAPI mcfg.MCFG,
 	filter *filter.Filter,
 	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping,
 	dtkTag string,
 ) *initramfsModuleReconciler {
 	return &initramfsModuleReconciler{
-		helper: newInitramfsModuleReconcilerHelper(client, micAPI, nodeAPI, mcfgAPI, kernelOsDtkMapping),
+		helper: newInitramfsModuleReconcilerHelper(client, micAPI, mcfgAPI, kernelOsDtkMapping),
 		filter: filter,
 		dtkTag: dtkTag,
 	}
@@ -80,11 +75,6 @@ func (r *initramfsModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&kmmv1beta1.InitramfsModule{}).
 		Owns(&kmmv1beta1.ModuleImagesConfig{}, builder.WithPredicates(filter.InitramfsModuleReconcilerMICPredicate())).
-		Watches(
-			&v1.Node{},
-			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForNode),
-			builder.WithPredicates(filter.InitramfsModuleReconcilerNodePredicate()),
-		).
 		Watches(
 			&imagev1.ImageStream{},
 			handler.EnqueueRequestsFromMapFunc(r.filter.FindInitramfsModulesForDTK),
@@ -106,15 +96,6 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 	}
 	if kernel == "" {
 		return ctrl.Result{RequeueAfter: targetKernelRetry}, nil
-	}
-
-	nodes, err := r.helper.listSelectedNodes(ctx, irm)
-	if err != nil {
-		return res, err
-	}
-
-	if err = r.helper.handleNodeLabels(ctx, irm, nodes); err != nil {
-		return res, err
 	}
 
 	if err = r.helper.handleMIC(ctx, irm, kernel); err != nil {
@@ -145,8 +126,6 @@ func (r *initramfsModuleReconciler) Reconcile(ctx context.Context, irm *kmmv1bet
 
 type initramfsModuleReconcilerHelper interface {
 	resolveTargetKernel(ctx context.Context, dtkTag string) (string, error)
-	listSelectedNodes(ctx context.Context, irm *kmmv1beta1.InitramfsModule) ([]v1.Node, error)
-	handleNodeLabels(ctx context.Context, irm *kmmv1beta1.InitramfsModule, nodes []v1.Node) error
 	handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) error
 	isKmodImageReady(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) (bool, error)
 	finalize(ctx context.Context, irm *kmmv1beta1.InitramfsModule) error
@@ -158,7 +137,6 @@ type initramfsModuleReconcilerHelper interface {
 type initramfsModuleReconcilerHelperImpl struct {
 	client             client.Client
 	micAPI             mic.MIC
-	nodeAPI            node.Node
 	mcfgAPI            mcfg.MCFG
 	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping
 }
@@ -166,14 +144,12 @@ type initramfsModuleReconcilerHelperImpl struct {
 func newInitramfsModuleReconcilerHelper(
 	cl client.Client,
 	micAPI mic.MIC,
-	nodeAPI node.Node,
 	mcfgAPI mcfg.MCFG,
 	kernelOsDtkMapping syncronizedmap.KernelOsDtkMapping,
 ) initramfsModuleReconcilerHelper {
 	return &initramfsModuleReconcilerHelperImpl{
 		client:             cl,
 		micAPI:             micAPI,
-		nodeAPI:            nodeAPI,
 		mcfgAPI:            mcfgAPI,
 		kernelOsDtkMapping: kernelOsDtkMapping,
 	}
@@ -230,30 +206,6 @@ func targetRHCOSVersion(stream *imagev1.ImageStream, dtkTag string) (string, err
 		return "", fmt.Errorf("no RHCOS tag matches Driver Toolkit tag %q", dtkTag)
 	}
 	return target, nil
-}
-
-func (h *initramfsModuleReconcilerHelperImpl) listSelectedNodes(ctx context.Context, irm *kmmv1beta1.InitramfsModule) ([]v1.Node, error) {
-	selector := irm.Spec.Selector
-	if len(selector) == 0 {
-		selector = map[string]string{workerNodeLabelKey: ""}
-	}
-	return h.nodeAPI.GetAllNodesBySelector(ctx, selector)
-}
-
-// handleNodeLabels adds node-role.kubernetes.io/initramfs to worker nodes when spec.selector is empty.
-func (h *initramfsModuleReconcilerHelperImpl) handleNodeLabels(ctx context.Context, irm *kmmv1beta1.InitramfsModule, nodes []v1.Node) error {
-	if len(irm.Spec.Selector) > 0 {
-		return nil
-	}
-	roleLabel := map[string]string{mcfg.InitramfsNodeRoleLabel: ""}
-	var errs []error
-	for i := range nodes {
-		n := &nodes[i]
-		if err := h.nodeAPI.UpdateLabels(ctx, n, roleLabel, nil); err != nil {
-			errs = append(errs, fmt.Errorf("could not add initramfs role label to node %s: %v", n.Name, err))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 func (h *initramfsModuleReconcilerHelperImpl) handleMIC(ctx context.Context, irm *kmmv1beta1.InitramfsModule, kernelVersion string) error {

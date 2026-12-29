@@ -252,9 +252,14 @@ func main() {
 		cmd.FatalError(setupLogger, err, "unable to determine the initramfs Driver Toolkit tag")
 	}
 	setupLogger.Info("Selected Driver Toolkit tag for initramfs", "tag", dtkTag)
-	irm := controllers.NewInitramfsModuleReconciler(client, micAPI, nodeAPI, mcfgAPI, filterAPI, kernelOsDtkMapping, dtkTag)
+	irm := controllers.NewInitramfsModuleReconciler(client, micAPI, mcfgAPI, filterAPI, kernelOsDtkMapping, dtkTag)
 	if err = irm.SetupWithManager(mgr); err != nil {
 		cmd.FatalError(setupLogger, err, "unable to create controller", "name", controllers.InitramfsModuleReconcilerName)
+	}
+
+	irmLabel := controllers.NewInitramfsModuleLabelReconciler(client, nodeAPI, filterAPI)
+	if err = irmLabel.SetupWithManager(mgr); err != nil {
+		cmd.FatalError(setupLogger, err, "unable to create controller", "name", controllers.InitramfsModuleLabelReconcilerName)
 	}
 
 	if managed {

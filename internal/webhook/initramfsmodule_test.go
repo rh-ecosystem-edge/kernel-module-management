@@ -50,6 +50,14 @@ var _ = Describe("validateInitramfsModule", func() {
 		Expect(validateInitramfsModule(validIRM())).To(Succeed())
 	})
 
+	It("rejects a namespace and name that would exceed the ready label limit", func() {
+		irm := validIRM()
+		irm.Namespace = strings.Repeat("n", 40)
+		irm.Name = strings.Repeat("m", 13)
+
+		Expect(validateInitramfsModule(irm)).To(MatchError(ContainSubstring("combined length")))
+	})
+
 	DescribeTable("rejects invalid module name lists",
 		func(moduleNames []string) {
 			irm := validIRM()

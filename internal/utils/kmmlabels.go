@@ -75,6 +75,14 @@ func GetKernelModuleReadyNodeLabel(namespace, moduleName string) string {
 	return fmt.Sprintf("kmm.node.kubernetes.io/%s.%s.ready", namespace, moduleName)
 }
 
+// GetInitramfsModuleReadyNodeLabel returns the scheduling label set after a
+// node has booted a successful InitramfsModule image. Its distinct prefix keeps
+// the label outside the kernel-module readiness label namespace, so it cannot
+// be interpreted as a kernel-module readiness label.
+func GetInitramfsModuleReadyNodeLabel(namespace, moduleName string) string {
+	return fmt.Sprintf("kmm.initramfs.node.kubernetes.io/initramfs.%s.%s", namespace, moduleName)
+}
+
 func GetKernelModuleVersionReadyNodeLabel(namespace, moduleName string) string {
 	return fmt.Sprintf("kmm.node.kubernetes.io/%s.%s.version.ready", namespace, moduleName)
 }

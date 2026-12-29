@@ -12,6 +12,13 @@ var _ = Describe("GetDRATargetNodeLabel", func() {
 	})
 })
 
+var _ = Describe("GetInitramfsModuleReadyNodeLabel", func() {
+	It("uses a distinct label prefix", func() {
+		Expect(GetInitramfsModuleReadyNodeLabel("some-namespace", "some-module")).To(Equal(
+			"kmm.initramfs.node.kubernetes.io/initramfs.some-namespace.some-module"))
+	})
+})
+
 var _ = Describe("GetModuleVersionLabelName", func() {
 	It("should work as expected", func() {
 		res := GetModuleVersionLabelName("some-namespace", "some-name")

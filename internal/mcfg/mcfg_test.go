@@ -353,6 +353,7 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 			"keep":                             "yes",
 			InitramfsModuleNamespaceAnnotation: irm.Namespace,
 			InitramfsModuleNameAnnotation:      irm.Name,
+			InitramfsModuleUIDAnnotation:       string(irm.UID),
 		}))
 		Expect(pool.Spec.NodeSelector).To(Equal(&metav1.LabelSelector{
 			MatchLabels: map[string]string{InitramfsNodeRoleLabel: ""},
@@ -395,6 +396,7 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		Expect(mosc.Annotations).To(Equal(map[string]string{
 			InitramfsModuleNamespaceAnnotation: irm.Namespace,
 			InitramfsModuleNameAnnotation:      irm.Name,
+			InitramfsModuleUIDAnnotation:       string(irm.UID),
 		}))
 		Expect(mosc.Spec.MachineConfigPool.Name).To(Equal(InitramfsPoolName))
 		Expect(mosc.Spec.ImageBuilder.ImageBuilderType).To(Equal(mcfgv1.JobBuilder))
@@ -435,6 +437,7 @@ var _ = Describe("initramfs pool and MachineOSConfig", func() {
 		expected := mosc.DeepCopy()
 		expected.Annotations[InitramfsModuleNamespaceAnnotation] = irm.Namespace
 		expected.Annotations[InitramfsModuleNameAnnotation] = irm.Name
+		expected.Annotations[InitramfsModuleUIDAnnotation] = string(irm.UID)
 		expected.Spec.MachineConfigPool = mcfgv1.MachineConfigPoolReference{Name: InitramfsPoolName}
 		expected.Spec.ImageBuilder = mcfgv1.MachineOSImageBuilder{ImageBuilderType: mcfgv1.JobBuilder}
 		expected.Spec.RenderedImagePushSpec = mcfgv1.ImageTagFormat(osImage + initramfsTestKernel)

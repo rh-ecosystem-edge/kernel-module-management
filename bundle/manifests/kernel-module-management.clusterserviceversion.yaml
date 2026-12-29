@@ -331,6 +331,13 @@ spec:
         - apiGroups:
           - machineconfiguration.openshift.io
           resources:
+          - machineosbuilds
+          verbs:
+          - list
+          - watch
+        - apiGroups:
+          - machineconfiguration.openshift.io
+          resources:
           - machineosconfigs
           verbs:
           - create
