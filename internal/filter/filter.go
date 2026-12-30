@@ -5,6 +5,7 @@ import (
 	"github.com/go-logr/logr"
 	buildv1 "github.com/openshift/api/build/v1"
 	imagev1 "github.com/openshift/api/image/v1"
+	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -20,6 +21,7 @@ import (
 	hubv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api-hub/v1beta1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/constants"
+	"github.com/rh-ecosystem-edge/kernel-module-management/internal/mcfg"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/nmc"
 	"github.com/rh-ecosystem-edge/kernel-module-management/internal/utils"
 )
@@ -210,16 +212,29 @@ func DevicePluginReconcilerNodePredicate() predicate.Predicate {
 
 const workerNodeLabelKey = "node-role.kubernetes.io/worker"
 
-// InitramfsModuleReconcilerNodePredicate admits a node create, and an update whose
-// labels or taints changed. Status-only updates, deletions, and generic events do not.
-func InitramfsModuleReconcilerNodePredicate() predicate.Predicate {
+// InitramfsModuleLabelReconcilerNodePredicate admits a node create, and an update whose
+// labels, taints, or current MachineOS image changed. Other status-only updates,
+// deletions, and generic events do not.
+func InitramfsModuleLabelReconcilerNodePredicate() predicate.Predicate {
 	return predicate.And(
 		skipDeletions,
-		predicate.Or(nodeTaintsChanged, predicate.LabelChangedPredicate{}),
+		predicate.Or(nodeTaintsChanged, predicate.LabelChangedPredicate{}, nodeCurrentImageChanged),
 		predicate.Funcs{
 			GenericFunc: func(event.GenericEvent) bool { return false },
 		},
 	)
+}
+
+var nodeCurrentImageChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		oldNode, oldOK := e.ObjectOld.(*v1.Node)
+		newNode, newOK := e.ObjectNew.(*v1.Node)
+		if !oldOK || !newOK {
+			return false
+		}
+		return oldNode.Annotations[mcfg.MachineConfigCurrentImageAnnotation] !=
+			newNode.Annotations[mcfg.MachineConfigCurrentImageAnnotation]
+	},
 }
 
 func ModuleReconcileBuildPredicate() predicate.Predicate {
@@ -355,6 +370,45 @@ func (f *Filter) FindInitramfsModulesForDTK(ctx context.Context, obj client.Obje
 	logger := ctrl.LoggerFrom(ctx).WithValues("imageStream", client.ObjectKeyFromObject(obj))
 	logger.Info("Listing the InitramfsModule for Driver Toolkit")
 	return f.requestsForInitramfsModule(ctx, logger)
+}
+
+// FindInitramfsModulesForMachineOSConfig enqueues the cluster's
+// InitramfsModule when the shared MachineOSConfig changes.
+func (f *Filter) FindInitramfsModulesForMachineOSConfig(ctx context.Context, obj client.Object) []reconcile.Request {
+	logger := ctrl.LoggerFrom(ctx).WithValues("machineOSConfig", obj.GetName())
+	logger.Info("Listing the InitramfsModule for MachineOSConfig")
+	return f.requestsForInitramfsModule(ctx, logger)
+}
+
+// InitramfsModuleLabelReconcilerMachineOSConfigPredicate admits the shared
+// MachineOSConfig, its spec changes, and changes to the status field the
+// controller consumes (status.currentImagePullSpec). The controller only owns
+// the object named kmm-initramfs.
+func InitramfsModuleLabelReconcilerMachineOSConfigPredicate() predicate.Predicate {
+	const machineOSConfigName = mcfg.InitramfsMachineOSConfigName
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			return e.Object != nil && e.Object.GetName() == machineOSConfigName
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldConfig, oldOK := e.ObjectOld.(*mcfgv1.MachineOSConfig)
+			newConfig, newOK := e.ObjectNew.(*mcfgv1.MachineOSConfig)
+			if !oldOK || !newOK || newConfig.GetName() != machineOSConfigName {
+				return false
+			}
+			if !reflect.DeepEqual(oldConfig.Spec, newConfig.Spec) {
+				return true
+			}
+			// Only the current image pull spec is relevant to ready
+			// labeling; other status fields (e.g. conditions with
+			// transition timestamps) carry no signal for this controller.
+			return oldConfig.Status.CurrentImagePullSpec != newConfig.Status.CurrentImagePullSpec
+		},
+		DeleteFunc: func(e event.DeleteEvent) bool {
+			return e.Object != nil && e.Object.GetName() == machineOSConfigName
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 func (f *Filter) requestsForInitramfsModule(ctx context.Context, logger logr.Logger) []reconcile.Request {

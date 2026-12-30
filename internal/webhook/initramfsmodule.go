@@ -33,6 +33,8 @@ import (
 
 var initramfsModuleNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+const maxInitramfsModuleLabelCombinedLength = 63 - len("initramfs..")
+
 // InitramfsModuleValidator validates InitramfsModule resources.
 type InitramfsModuleValidator struct {
 	logger logr.Logger
@@ -96,6 +98,10 @@ func (v *InitramfsModuleValidator) ValidateDelete(ctx context.Context, obj runti
 }
 
 func validateInitramfsModule(irm *kmmv1beta1.InitramfsModule) error {
+	if len(irm.Namespace)+len(irm.Name) > maxInitramfsModuleLabelCombinedLength {
+		return fmt.Errorf("the combined length of metadata.namespace and metadata.name must not exceed %d characters for the InitramfsModule ready label", maxInitramfsModuleLabelCombinedLength)
+	}
+
 	if err := validateInitramfsModuleNames("spec.moduleNames", irm.Spec.ModuleNames, true); err != nil {
 		return err
 	}

@@ -8,6 +8,10 @@ func GetKernelModuleReadyNodeLabel(namespace, moduleName string) string {
 	return utils.GetKernelModuleReadyNodeLabel(namespace, moduleName)
 }
 
+func GetInitramfsModuleReadyNodeLabel(namespace, moduleName string) string {
+	return utils.GetInitramfsModuleReadyNodeLabel(namespace, moduleName)
+}
+
 func GetDevicePluginNodeLabel(namespace, moduleName string) string {
 	return utils.GetDevicePluginNodeLabel(namespace, moduleName)
 }

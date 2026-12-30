@@ -14,7 +14,6 @@ import (
 
 	v1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	gomock "go.uber.org/mock/gomock"
-	v1 "k8s.io/api/core/v1"
 )
 
 // MockinitramfsModuleReconcilerHelper is a mock of initramfsModuleReconcilerHelper interface.
@@ -112,20 +111,6 @@ func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleMachineOSConfig
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleMachineOSConfigSecrets", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleMachineOSConfigSecrets), ctx, irm)
 }
 
-// handleNodeLabels mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) handleNodeLabels(ctx context.Context, irm *v1beta1.InitramfsModule, nodes []v1.Node) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "handleNodeLabels", ctx, irm, nodes)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// handleNodeLabels indicates an expected call of handleNodeLabels.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) handleNodeLabels(ctx, irm, nodes any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "handleNodeLabels", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).handleNodeLabels), ctx, irm, nodes)
-}
-
 // isKmodImageReady mocks base method.
 func (m *MockinitramfsModuleReconcilerHelper) isKmodImageReady(ctx context.Context, irm *v1beta1.InitramfsModule, kernelVersion string) (bool, error) {
 	m.ctrl.T.Helper()
@@ -139,21 +124,6 @@ func (m *MockinitramfsModuleReconcilerHelper) isKmodImageReady(ctx context.Conte
 func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) isKmodImageReady(ctx, irm, kernelVersion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "isKmodImageReady", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).isKmodImageReady), ctx, irm, kernelVersion)
-}
-
-// listSelectedNodes mocks base method.
-func (m *MockinitramfsModuleReconcilerHelper) listSelectedNodes(ctx context.Context, irm *v1beta1.InitramfsModule) ([]v1.Node, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "listSelectedNodes", ctx, irm)
-	ret0, _ := ret[0].([]v1.Node)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// listSelectedNodes indicates an expected call of listSelectedNodes.
-func (mr *MockinitramfsModuleReconcilerHelperMockRecorder) listSelectedNodes(ctx, irm any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "listSelectedNodes", reflect.TypeOf((*MockinitramfsModuleReconcilerHelper)(nil).listSelectedNodes), ctx, irm)
 }
 
 // resolveTargetKernel mocks base method.

@@ -42,9 +42,9 @@ KMM already records `kernelVersion → rhcosVersion → dtkImage` from nodes tha
 
 ## 4.1 Architecture
 
-The spoke manager registers `InitramfsModuleReconciler`. It is not registered in `cmd/manager/main.go` today. [Codebase: cmd/manager/main.go]
+The spoke manager registers `InitramfsModuleReconciler`. [Codebase: cmd/manager/main.go]
 
-The reconciler watches `InitramfsModule`, nodes, the `openshift/driver-toolkit` ImageStream, the owned `ModuleImagesConfig`, and `MachineOSConfig` `kmm-initramfs`. It does not watch `MachineOSBuild` or `MachineConfigPool`. A failed build leaves `status.currentImagePullSpec` and each node's `machineconfiguration.openshift.io/currentImage` unchanged, so the controller has nothing new to record. It learns that a pool node has booted the layered image when that annotation equals `status.currentImagePullSpec`. [User] `github.com/openshift/api` is updated to a commit that contains `machineconfiguration.openshift.io/v1` `MachineOSConfig`, then vendored. The pin in this tree (`v0.0.0-20240514123321-944467d2cc3b`) does not contain that type. [Codebase: go.mod]
+The reconciler watches `InitramfsModule`, nodes, the `openshift/driver-toolkit` ImageStream, the owned `ModuleImagesConfig`, and `MachineOSConfig` `kmm-initramfs`. It does not watch `MachineOSBuild` or `MachineConfigPool`, but reads the `MachineOSBuild` referenced by `MachineOSConfig.status.machineOSBuild` to confirm that the current owner’s build succeeded before recording its image. A failed or unfinished build leaves `status.currentImagePullSpec` and each node's `machineconfiguration.openshift.io/currentImage` unchanged, so the controller does not record the previous owner's image for the new owner. It learns that a pool node has booted the layered image when that annotation equals `status.currentImagePullSpec`. [User] `github.com/openshift/api` is updated to a commit that contains `machineconfiguration.openshift.io/v1` `MachineOSConfig`, then vendored. The pin in this tree (`v0.0.0-20240514123321-944467d2cc3b`) does not contain that type. [Codebase: go.mod]
 
 ```mermaid
 sequenceDiagram
@@ -238,7 +238,7 @@ test: it must not be reported as a supported replacement.
 | `Progressing` | The target kernel is unknown, the kmod image is not `Exists`, the live `MachineOSConfig` spec is not the rendered spec, or a selected node is in the pool and its `currentImage` is not `currentImagePullSpec` |
 | `Degraded` | A reason in §4.6 is set |
 
-`status.successfulImagePullSpecs` appends `MachineOSConfig.status.currentImagePullSpec` whenever that field is non-empty and not already listed. Old digests stay for the life of the CR.
+`status.successfulImagePullSpecs` appends `MachineOSConfig.status.currentImagePullSpec` only after the referenced `MachineOSBuild` has succeeded for the current owner and its digested image matches that status field. While a replacement build is pending, the previous owner's digest is not imported. Once recorded, old digests stay for the life of the CR.
 
 `status.nodes[]` has one entry per node that matches the selector. The state enum stays `Pending`, `Created`, `Applied`, and `Failed`.
 
@@ -247,11 +247,11 @@ test: it must not be reported as a supported replacement.
 | `Pending` | The node is not in the pool, or `successfulImagePullSpecs` is empty. Reason `KernelUnknown` or `ImageNotReady` |
 | `Created` | The node is in the pool and `machineconfiguration.openshift.io/currentImage` is empty or is not the latest `currentImagePullSpec` |
 | `Applied` | The node is in the pool and `currentImage` equals the latest `currentImagePullSpec` |
-| `Failed` | Not set. A failed Containerfile build does not change `currentImagePullSpec` or the node's `currentImage`, and the controller does not read `MachineOSBuild` |
+| `Failed` | Not set. A failed Containerfile build does not change `currentImagePullSpec` or the node's `currentImage`; the controller does not copy the build failure into this status |
 
 A node whose `currentImage` equals `currentImagePullSpec` stays `Applied` when a later build fails. [User]
 
-When `currentImage` is one of `successfulImagePullSpecs`, set label `kmm.node.kubernetes.io/initramfs.<namespace>.<name>=""`. Remove that label when the node no longer matches the selector and when the CR is deleted. A newer successful build does not remove the label from a node that is still booted on an older successful digest. [PRD: FR-17]
+When `currentImage` is one of `successfulImagePullSpecs`, set label `kmm.initramfs.node.kubernetes.io/initramfs.<namespace>.<name>=""`. Remove that label when the node no longer matches the selector and when the CR is deleted. A newer successful build does not remove the label from a node that is still booted on an older successful digest. [PRD: FR-17]
 
 `kernelVersion` on the node status is `node.status.nodeInfo.kernelVersion`.
 
@@ -361,7 +361,7 @@ Any subject who can create `InitramfsModule` can move worker nodes into this poo
 | Kernel not in the map | `Progressing` `KernelUnknown`, requeue 20s, do not patch `MachineOSConfig` | Stays on its current boot. On upgrade that boot is the previous layered image |
 | Single-replica control plane and kernel missing | `Degraded` `SingleNodeUpgrade`, requeue 20s, do not patch `MachineOSConfig` | Stays on the previous layered image |
 | Kmod image not `Exists` | `Progressing` `ImageNotReady`. The pool and node labels stay. Do not patch `MachineOSConfig` | Stays on its current boot. The pool still renders the base image. [PRD: FR-14] [PRD: NFR-1] |
-| Containerfile build fails, including a kernel mismatch or a missing firmware path | No condition. The controller does not read `MachineOSBuild` | `currentImagePullSpec` stays on the previous digest, and each pool node's `currentImage` stays there, so the node stays `Applied`. [Locked: D1] [User] |
+| Containerfile build fails, including a kernel mismatch or a missing firmware path | No condition. The controller does not copy `MachineOSBuild` failure status | `currentImagePullSpec` stays on the previous digest, and each pool node's `currentImage` stays there, so the node stays `Applied`. [Locked: D1] [User] |
 | `content` longer than 4096 characters | `Degraded` `ContainerfileTooLarge`, do not patch | Stays on the current image |
 | Push or pull secret missing | `Degraded` `PushSecretMissing` or `PullSecretMissing`, do not patch | Stays on the current image |
 | Pool or name stamp owned by another CR | `Degraded` `PoolConflict`, do not patch | No membership change |
@@ -383,7 +383,8 @@ On OpenShift 4.22 and later, a failed or unfinished `MachineOSBuild` leaves pool
 `InitramfsModule` stays namespaced. One CR may exist in the cluster. The manager ClusterRole gains:
 
 - `initramfsmodules` and `/status`: existing verbs, plus update of `conditions`
-- `machineosconfigs`: get, list, watch, create, update, patch, delete. No `machineosbuilds` rule. The controller does not read that object. [User]
+- `machineosconfigs`: get, list, watch, create, update, patch, delete
+- `machineosbuilds`: get, to confirm that the image referenced by `MachineOSConfig.status.currentImagePullSpec` was built for the current `MachineOSConfig` spec
 - `secrets`: get, list, watch cluster-wide; create, update, patch on `kmm-initramfs-pull` in `openshift-machine-config-operator`
 - `imagestreams`: get, list, watch in `openshift` for `driver-toolkit`
 - `infrastructures` (`config.openshift.io`): get `cluster`
@@ -420,7 +421,7 @@ Fields in §4.2 and §4.3. Empty `selector` targets workers and labels them `nod
 
 **Requirements:** FR-17
 
-Label `kmm.node.kubernetes.io/initramfs.<namespace>.<name>=""` when the node's `machineconfiguration.openshift.io/currentImage` is in `status.successfulImagePullSpecs`. Removed on deselect and delete.
+Label `kmm.initramfs.node.kubernetes.io/initramfs.<namespace>.<name>=""` when the node's `machineconfiguration.openshift.io/currentImage` is in `status.successfulImagePullSpecs`. Removed on deselect and delete.
 
 ## IC-5: MachineConfigPool kmm-initramfs
 

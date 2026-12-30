@@ -33,17 +33,30 @@ const (
 	MachineConfigOperatorNS      = "openshift-machine-config-operator"
 	initramfsOSImage             = "image-registry.openshift-image-registry.svc:5000/" + MachineConfigOperatorNS + "/" + InitramfsMachineOSConfigName
 
-	InitramfsNodeRoleLabel             = "node-role.kubernetes.io/initramfs"
-	machineConfigRoleLabel             = "machineconfiguration.openshift.io/role"
-	InitramfsModuleNamespaceAnnotation = "kmm.sigs.x-k8s.io/initramfsmodule-namespace"
-	InitramfsModuleNameAnnotation      = "kmm.sigs.x-k8s.io/initramfsmodule-name"
-	InitramfsModuleUIDAnnotation       = "kmm.sigs.x-k8s.io/initramfsmodule-uid"
+	InitramfsNodeRoleLabel              = "node-role.kubernetes.io/initramfs"
+	machineConfigRoleLabel              = "machineconfiguration.openshift.io/role"
+	InitramfsModuleNamespaceAnnotation  = "kmm.sigs.x-k8s.io/initramfsmodule-namespace"
+	InitramfsModuleNameAnnotation       = "kmm.sigs.x-k8s.io/initramfsmodule-name"
+	InitramfsModuleUIDAnnotation        = "kmm.sigs.x-k8s.io/initramfsmodule-uid"
+	MachineConfigCurrentImageAnnotation = "machineconfiguration.openshift.io/currentImage"
 
 	kernelModuleImageFilepath = "/var/lib/image_file_day1.tar"
 	workerConfigFilepath      = "/var/lib/kmm_day1_config.yaml"
 	pullImageSystemdService   = "pull-kernel-module-image.service"
 	replaceKmodSystemdService = "replace-kernel-module.service"
 )
+
+// IsInitramfsModuleOwner reports whether a cluster-scoped initramfs resource
+// is stamped as belonging to irm. The UID is part of the stamp so a newly
+// created resource with the same namespace and name cannot inherit an image
+// recorded for an older CR instance.
+func IsInitramfsModuleOwner(obj metav1.Object, irm *kmmv1beta1.InitramfsModule) bool {
+	annotations := obj.GetAnnotations()
+	return annotations != nil &&
+		annotations[InitramfsModuleNamespaceAnnotation] == irm.Namespace &&
+		annotations[InitramfsModuleNameAnnotation] == irm.Name &&
+		annotations[InitramfsModuleUIDAnnotation] == string(irm.UID)
+}
 
 var (
 	//go:embed scripts/pull-image.sh
@@ -420,6 +433,7 @@ func setInitramfsStamp(obj metav1.Object, irm *kmmv1beta1.InitramfsModule) {
 	}
 	ann[InitramfsModuleNamespaceAnnotation] = irm.Namespace
 	ann[InitramfsModuleNameAnnotation] = irm.Name
+	ann[InitramfsModuleUIDAnnotation] = string(irm.UID)
 	obj.SetAnnotations(ann)
 }
 
